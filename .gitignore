@@ -1,0 +1,31 @@
+# SwitchBambu never stores account data in this folder, but just in case
+# someone copies a profile or backup here, keep it out of git.
+
+# Bambu Studio / Orca data that can contain login tokens or personal settings
+BambuNetworkEngine.conf
+BambuStudio.conf
+OrcaSlicer.conf
+*.conf
+SwitchBambu-profile.txt
+Profiles/
+Backups/
+BambuStudio/
+BambuStudio*/
+user/
+plugins/
+
+# Backups and logs
+*.zip
+*.zip.partial
+*.log
+switch-in-progress-*.json
+
+# Editors and OS
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini
+.DS_Store
+
+# Full-size source artwork kept locally
+raw_assets/
