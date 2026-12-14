@@ -141,6 +141,104 @@ try {
     Check 'only 2 Home backups kept' (@(Get-ChildItem $ctx.BackupsDir -Filter 'Home *.zip').Count -eq 2)
     Check 'unfinished backup removed' (@(Get-ChildItem $ctx.BackupsDir -Filter '*.partial').Count -eq 0)
 
+    Write-Host 'Default profile'
+    Check 'no default at first' ($null -eq (Get-SbDefaultProfile $ctx))
+    Set-SbDefaultProfile $ctx 'work'
+    Check 'default stored with its real spelling' ((Get-SbDefaultProfile $ctx) -ceq 'Work')
+    Check 'unknown default refused' (Throws { Set-SbDefaultProfile $ctx 'Nope' })
+    Set-SbDefaultProfile $ctx ''
+    Check 'default cleared' ($null -eq (Get-SbDefaultProfile $ctx))
+
+    Write-Host 'Rename'
+    # Home is active; Work and Lab are parked. Work has a backup.
+    Backup-SbActive $ctx | Out-Null
+    Invoke-SbSwitch $ctx 'Work'; Invoke-SbSwitch $ctx 'Home'
+    Set-SbDefaultProfile $ctx 'Work'
+    $workBackups = @(Get-SbProfileBackups $ctx 'Work').Count
+    Rename-SbProfile $ctx 'Work' 'Office'
+    $state = Get-SbState $ctx
+    Check 'parked folder renamed' ($state.Parked -contains 'Office' -and $state.Parked -notcontains 'Work')
+    Check 'marker renamed' ((Get-SbMarker (Join-Path $ctx.ProfilesDir 'Office')) -ceq 'Office')
+    Check 'login kept' ((Get-Content (Join-Path $ctx.ProfilesDir 'Office\BambuNetworkEngine.conf')) -eq 'token-for-work')
+    Check 'backups follow the name' ($workBackups -gt 0 -and @(Get-SbProfileBackups $ctx 'Office').Count -eq $workBackups -and @(Get-SbProfileBackups $ctx 'Work').Count -eq 0)
+    Check 'default follows the name' ((Get-SbDefaultProfile $ctx) -ceq 'Office')
+    Rename-SbProfile $ctx 'office' 'OFFICE'
+    Check 'capitals-only rename works' ((Get-SbState $ctx).Parked -ccontains 'OFFICE')
+    Rename-SbProfile $ctx 'Home' 'House'
+    Check 'active profile renamed in place' ((Get-SbState $ctx).ActiveName -ceq 'House' -and (ActiveToken) -eq 'token-for-home')
+    Check 'rename onto another profile refused' (Throws { Rename-SbProfile $ctx 'House' 'lab' })
+    Check 'bad new name refused' (Throws { Rename-SbProfile $ctx 'House' 'a\b' })
+    Invoke-SbSwitch $ctx 'OFFICE'
+    Check 'renamed profile switches in' ((ActiveToken) -eq 'token-for-work')
+    Invoke-SbSwitch $ctx 'House'
+
+    Write-Host 'Restore a backup'
+    # House is active with the home login; OFFICE and Lab are parked.
+    $zip = @(Get-SbProfileBackups $ctx 'House' | Sort-Object Name)[-1].FullName
+    Set-Content (Join-Path $ctx.ActiveDir 'BambuNetworkEngine.conf') 'changed-by-mistake'
+    $undo = Restore-SbBackup $ctx 'House' $zip -Permanently
+    Check 'active profile restored' ((ActiveToken) -eq 'token-for-home')
+    Check 'still the active profile' ((Get-SbState $ctx).ActiveName -ceq 'House')
+    Check 'plugin kept through the restore' (Test-Path (Join-Path $ctx.ActiveDir 'plugins\bambu_networking.dll'))
+    $z = [IO.Compression.ZipFile]::OpenRead($undo)
+    $e = $z.GetEntry('BambuNetworkEngine.conf'); $r = New-Object IO.StreamReader($e.Open()); $undone = $r.ReadToEnd().Trim(); $r.Dispose(); $z.Dispose()
+    Check 'state before the restore was backed up' ($undone -eq 'changed-by-mistake')
+    Check 'no work folders left' (@(Get-ChildItem $ctx.RestoreDir).Count -eq 0 -and -not (Test-Path $ctx.RestoreJournal))
+    $officeZip = @(Get-SbProfileBackups $ctx 'OFFICE' | Sort-Object Name)[-1].FullName
+    Set-Content (Join-Path $ctx.ProfilesDir 'OFFICE\BambuNetworkEngine.conf') 'broken'
+    Restore-SbBackup $ctx 'office' $officeZip -Permanently | Out-Null
+    Check 'parked profile restored' ((Get-Content (Join-Path $ctx.ProfilesDir 'OFFICE\BambuNetworkEngine.conf')) -eq 'token-for-work')
+    Check 'missing backup refused' (Throws { Restore-SbBackup $ctx 'House' (Join-Path $ctx.BackupsDir 'nope.zip') -Permanently })
+    Check 'active profile untouched by parked restore' ((ActiveToken) -eq 'token-for-home')
+
+    Write-Host 'Interrupted restore'
+    # Stopped right after the current folder was moved aside.
+    New-Item -ItemType Directory -Path $ctx.RestoreDir -Force | Out-Null
+    $labDir = Join-Path $ctx.ProfilesDir 'Lab'
+    $aside = Join-Path $ctx.RestoreDir 'replaced-test'
+    Move-SbFolder $labDir $aside
+    $note = [pscustomobject]@{ Profile = 'Lab'; Target = $labDir; Staging = (Join-Path $ctx.RestoreDir 'unpacked-test'); Replaced = $aside }
+    Set-Content $ctx.RestoreJournal ($note | ConvertTo-Json)
+    Check 'switch refused while a restore is pending' (Throws { Invoke-SbSwitch $ctx 'OFFICE' })
+    $msg = Repair-SbInterruptedRestore $ctx
+    Check "undone: $msg" ((Test-Path $labDir) -and -not (Test-Path $aside) -and -not (Test-Path $ctx.RestoreJournal))
+
+    Write-Host 'Colours'
+    Check 'no colour at first' ($null -eq (Get-SbProfileColor $ctx 'Lab'))
+    Set-SbProfileColor $ctx 'Lab' '#2f80ed'
+    Check 'colour stored' ((Get-SbProfileColor $ctx 'lab') -ceq '#2F80ED')
+    Check 'bad colour refused' (Throws { Set-SbProfileColor $ctx 'Lab' 'blue' })
+    Set-SbDefaultProfile $ctx 'House'
+    Check 'colour and default kept side by side' ((Get-SbDefaultProfile $ctx) -eq 'House' -and (Get-SbProfileColor $ctx 'Lab') -eq '#2F80ED')
+    Rename-SbProfile $ctx 'Lab' 'Lab2'
+    Check 'colour follows a rename' ((Get-SbProfileColor $ctx 'Lab2') -eq '#2F80ED' -and $null -eq (Get-SbProfileColor $ctx 'Lab'))
+    Rename-SbProfile $ctx 'Lab2' 'Lab'
+    Set-SbDefaultProfile $ctx 'OFFICE'   # as before, for the Delete checks
+
+    Write-Host 'Bambu Studio updates'
+    function Get-SbAppVersion { $script:fakeStudioVersion }
+    $script:fakeStudioVersion = '02.09.02.65'
+    Check 'first check only remembers the version' ($null -eq (Test-SbAppUpdated $ctx))
+    Check 'same version: nothing to report' ($null -eq (Test-SbAppUpdated $ctx))
+    $script:fakeStudioVersion = '02.10.00.10'
+    $u = Test-SbAppUpdated $ctx
+    Check 'update noticed' ($u -and $u.Old -eq '02.09.02.65' -and $u.New -eq '02.10.00.10')
+    Check 'reported only once' ($null -eq (Test-SbAppUpdated $ctx))
+    Check 'colours survive other settings' ((Get-SbProfileColor $ctx 'Lab') -eq '#2F80ED')
+
+    Write-Host 'Delete'
+    Check 'active profile cannot be deleted' (Throws { Remove-SbProfile $ctx 'House' -Permanently })
+    Check 'unknown profile refused' (Throws { Remove-SbProfile $ctx 'Ghost' -Permanently })
+    $houseBackups = @(Get-SbProfileBackups $ctx 'House').Count
+    $removed = Remove-SbProfile $ctx 'OFFICE' -WithBackups -Permanently
+    Check 'profile gone' ((Get-SbState $ctx).All -notcontains 'OFFICE')
+    Check 'its backups gone' ($removed -gt 0 -and @(Get-SbProfileBackups $ctx 'OFFICE').Count -eq 0)
+    Check 'other backups kept' (@(Get-SbProfileBackups $ctx 'House').Count -eq $houseBackups)
+    Check 'default cleared with it' ($null -eq (Get-SbDefaultProfile $ctx))
+    Remove-SbProfile $ctx 'Lab' -Permanently | Out-Null
+    Check 'colour removed with the profile' ($null -eq (Get-SbProfileColor $ctx 'Lab'))
+    Check 'active profile untouched' ((ActiveToken) -eq 'token-for-home' -and @((Get-SbState $ctx).All).Count -eq 1)
+
     Write-Host 'Log'
     Check 'log mentions switches' ((Get-Content $ctx.LogFile -Raw) -match "Switched to 'Work'")
 }

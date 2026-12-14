@@ -8,7 +8,12 @@
 
     Start it with the "SwitchBambu" shortcut the installer creates, or with:
         powershell -ExecutionPolicy Bypass -File SwitchBambu.ps1
+
+    -AtSignIn is added by the "Start with Windows" shortcut. With it,
+    SwitchBambu switches to your default profile, if you have set one.
 #>
+
+param([switch]$AtSignIn)
 
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'SwitchBambu.Core.ps1')
@@ -42,15 +47,19 @@ function Show-Error([string]$Text) {
     Show-SbMessage -Heading 'Something went wrong' -Icon attention `
         -Text ($Text + "`n`nDetails are in the log: right-click the tray icon, then More options, then View log.")
 }
+# Shown under the name box, so nobody wonders whether SwitchBambu wants their Bambu login.
+$NameOnlyNote = "This is only a label for SwitchBambu. You always log in inside $StudioName itself; SwitchBambu never asks for your password and never connects to the internet."
+
+$script:RenamingFrom = $null   # while renaming, the profile's own name is allowed (e.g. "work" -> "Work")
 function Test-NewProfileName([string]$Name) {
     # Returns $null if the name can be used, or a sentence explaining why not.
     $problem = Test-SbProfileName $Name
-    if (-not $problem -and (Test-SbProfileExists $Ctx $Name)) { $problem = "There is already a profile called '$Name'." }
+    if (-not $problem -and $Name -ine $script:RenamingFrom -and (Test-SbProfileExists $Ctx $Name)) { $problem = "There is already a profile called '$Name'." }
     return $problem
 }
-function Ask-ProfileName([string]$Heading, [string]$Text, [string]$Default, [string]$OkText, [string]$CancelText = 'Cancel') {
+function Ask-ProfileName([string]$Heading, [string]$Text, [string]$Default, [string]$OkText, [string]$CancelText = 'Cancel', [string]$Note) {
     # The window stays open until the name is valid and unused, or the user cancels.
-    $r = Show-SbDialog -Hero -Heading $Heading -Text $Text -InputLabel 'Profile name' -InputValue $Default `
+    $r = Show-SbDialog -Hero -Heading $Heading -Text $Text -Note $Note -InputLabel 'Profile name' -InputValue $Default `
         -InputPlaceholder 'e.g. Home, Work or Lab' -Validate ${function:Test-NewProfileName} -Primary $OkText -Secondary $CancelText
     if ($r.Choice -ne 'primary') { return $null }
     return $r.Input
@@ -62,15 +71,43 @@ function Show-Balloon([string]$Text) {
 # ---------------------------------------------------------------------------
 # Tray icon artwork
 #
-# To use your own icons, put .ico files in the assets\icons folder:
-#   <ProfileName>.ico  - used while that profile is active (e.g. Work.ico)
-#   tray.ico           - used for any profile without its own icon
-# tray.ico ships with SwitchBambu. If it is deleted and there is no
-# per-profile icon, SwitchBambu draws a coloured badge with the
-# profile's first letter.
+# A profile's tray icon is chosen in this order:
+#   1. assets\icons\<ProfileName>.ico, if you made one (e.g. Work.ico)
+#   2. a rounded badge with the profile's first letter, in the colour you
+#      picked under Manage profiles > (profile) > Colour
+#   3. assets\icons\tray.ico, the SB logo that ships with SwitchBambu
+#   4. a grey badge, if tray.ico has been deleted
 # ---------------------------------------------------------------------------
 
-$BadgeColors = @('#2E9E5B', '#2F6FD6', '#D9822B', '#8E44AD', '#C0392B', '#16A085', '#7F8C8D')
+# The colours offered under Manage profiles. Change or add your own here.
+$ProfileColors = [ordered]@{
+    Green = '#00C853'; Blue = '#2F80ED'; Purple = '#9B51E0'; Pink = '#E84393'
+    Red = '#EB5757'; Orange = '#F2994A'; Yellow = '#F2C94C'; Teal = '#1ABC9C'
+}
+
+function New-BadgeIcon([string]$Letter, [string]$Color, [int]$Size) {
+    # Drawn at the tray's own size so the letter stays sharp.
+    $back = [System.Drawing.ColorTranslator]::FromHtml($Color)
+    # Dark letter on light colours (like yellow), white on the rest.
+    $light = (0.299 * $back.R + 0.587 * $back.G + 0.114 * $back.B) / 255 -gt 0.6
+    $ink = if ($light) { [System.Drawing.ColorTranslator]::FromHtml('#141923') } else { [System.Drawing.Color]::White }
+    $bmp = New-Object System.Drawing.Bitmap $Size, $Size
+    $g = [System.Drawing.Graphics]::FromImage($bmp)
+    $g.SmoothingMode = 'AntiAlias'
+    $g.TextRenderingHint = 'AntiAliasGridFit'
+    $path = New-Object System.Drawing.Drawing2D.GraphicsPath
+    $r = [Math]::Max(2, [int]($Size / 4)); $e = $Size - 1
+    $path.AddArc(0, 0, $r * 2, $r * 2, 180, 90); $path.AddArc($e - $r * 2, 0, $r * 2, $r * 2, 270, 90)
+    $path.AddArc($e - $r * 2, $e - $r * 2, $r * 2, $r * 2, 0, 90); $path.AddArc(0, $e - $r * 2, $r * 2, $r * 2, 90, 90)
+    $path.CloseFigure()
+    $g.FillPath((New-Object System.Drawing.SolidBrush $back), $path)
+    $font = New-Object System.Drawing.Font('Segoe UI', [float]($Size * 0.7), [System.Drawing.FontStyle]::Bold, [System.Drawing.GraphicsUnit]::Pixel)
+    $fmt = New-Object System.Drawing.StringFormat
+    $fmt.Alignment = 'Center'; $fmt.LineAlignment = 'Center'
+    $g.DrawString($Letter, $font, (New-Object System.Drawing.SolidBrush $ink), (New-Object System.Drawing.RectangleF(0, [float]($Size / 32), $Size, $Size)), $fmt)
+    $g.Dispose()
+    return [System.Drawing.Icon]::FromHandle($bmp.GetHicon())
+}
 
 function Get-TrayIcon([string]$ProfileName) {
     # Ask for the tray's own size (16 px at 100% scaling) so Windows picks the sharp picture.
@@ -78,33 +115,13 @@ function Get-TrayIcon([string]$ProfileName) {
     if ($ProfileName) {
         $own = Join-Path $IconsDir "$ProfileName.ico"
         if (Test-Path -LiteralPath $own) { return New-Object System.Drawing.Icon($own, $size) }
+        $color = Get-SbProfileColor $Ctx $ProfileName
+        if ($color) { return New-BadgeIcon $ProfileName.Substring(0, 1).ToUpperInvariant() $color $size.Width }
     }
     $shared = Join-Path $IconsDir 'tray.ico'
     if (Test-Path -LiteralPath $shared) { return New-Object System.Drawing.Icon($shared, $size) }
-
-    # Draw a rounded badge. Grey with "?" when no profile is active yet.
-    $letter = '?'; $color = '#7F8C8D'
-    if ($ProfileName) {
-        $letter = $ProfileName.Substring(0, 1).ToUpperInvariant()
-        $index = [Math]::Abs(($ProfileName.ToUpperInvariant().ToCharArray() | ForEach-Object { [int]$_ } | Measure-Object -Sum).Sum) % $BadgeColors.Count
-        $color = $BadgeColors[$index]
-    }
-    $bmp = New-Object System.Drawing.Bitmap 32, 32
-    $g = [System.Drawing.Graphics]::FromImage($bmp)
-    $g.SmoothingMode = 'AntiAlias'
-    $g.TextRenderingHint = 'AntiAliasGridFit'
-    $path = New-Object System.Drawing.Drawing2D.GraphicsPath
-    $r = 8
-    $path.AddArc(0, 0, $r * 2, $r * 2, 180, 90); $path.AddArc(31 - $r * 2, 0, $r * 2, $r * 2, 270, 90)
-    $path.AddArc(31 - $r * 2, 31 - $r * 2, $r * 2, $r * 2, 0, 90); $path.AddArc(0, 31 - $r * 2, $r * 2, $r * 2, 90, 90)
-    $path.CloseFigure()
-    $g.FillPath((New-Object System.Drawing.SolidBrush ([System.Drawing.ColorTranslator]::FromHtml($color))), $path)
-    $font = New-Object System.Drawing.Font('Segoe UI', 17, [System.Drawing.FontStyle]::Bold, [System.Drawing.GraphicsUnit]::Pixel)
-    $fmt = New-Object System.Drawing.StringFormat
-    $fmt.Alignment = 'Center'; $fmt.LineAlignment = 'Center'
-    $g.DrawString($letter, $font, [System.Drawing.Brushes]::White, (New-Object System.Drawing.RectangleF(0, 1, 32, 32)), $fmt)
-    $g.Dispose()
-    return [System.Drawing.Icon]::FromHandle($bmp.GetHicon())
+    $letter = if ($ProfileName) { $ProfileName.Substring(0, 1).ToUpperInvariant() } else { '?' }
+    return New-BadgeIcon $letter '#7F8C8D' $size.Width
 }
 
 function Update-Tray {
@@ -159,13 +176,14 @@ function Start-Studio {
 
 function Invoke-SaveCurrent([string]$Heading = 'Name your current profile', [string]$Why = "Enter a name for the account $StudioName is signed in to now.") {
     $name = Ask-ProfileName -Heading $Heading -Default 'Home' -OkText 'Save' -CancelText 'Not now' `
-        -Text "$Why Nothing is moved or changed."
+        -Text "$Why Nothing is moved or changed." -Note $NameOnlyNote
     if (-not $name) { return $false }
     try { Save-SbCurrentAsProfile $Ctx $name; Update-Tray; Show-Balloon "Saved your current account as '$name'."; return $true }
     catch { Show-Error $_.Exception.Message; return $false }
 }
 
 function Invoke-Switch([string]$To) {
+    Show-StudioUpdateNotice
     $state = Get-SbState $Ctx
     if ($state.ActiveExists -and -not $state.ActiveName) {
         if (-not (Invoke-SaveCurrent -Why "Before switching, name the account $StudioName is signed in to now, so it is kept safe.")) { return }
@@ -189,7 +207,7 @@ function Invoke-NewProfile {
         if (-not (Invoke-SaveCurrent -Why "First, name the account $StudioName is signed in to now, so it is kept safe.")) { return }
     }
     $name = Ask-ProfileName -Heading 'New profile' -Default '' -OkText 'Create' `
-        -Text "For another Bambu account. It starts logged out; you log in to the other account in $StudioName."
+        -Text "For another Bambu account. It starts logged out; you log in to the other account in $StudioName." -Note $NameOnlyNote
     if (-not $name) { return }
     try { New-SbEmptyProfile $Ctx $name -CopyPlugin | Out-Null }
     catch { Show-Error $_.Exception.Message; return }
@@ -208,11 +226,105 @@ function Invoke-Backup {
     if ($zip) { Show-Balloon "Backup saved: $(Split-Path $zip -Leaf)" } else { Show-Info 'There is nothing to back up yet' }
 }
 
+function Invoke-RenameProfile([string]$Name) {
+    $script:RenamingFrom = $Name
+    try {
+        $new = Ask-ProfileName -Heading "Rename '$Name'" -Default $Name -OkText 'Rename' `
+            -Text 'Only the name changes. The account, printers and settings in this profile stay as they are.'
+    }
+    finally { $script:RenamingFrom = $null }
+    if (-not $new -or $new -ceq $Name) { return }
+    try { Rename-SbProfile $Ctx $Name $new; Update-Tray; Show-Balloon "Renamed '$Name' to '$new'." }
+    catch { Show-Error $_.Exception.Message }
+}
+
+function Invoke-SetDefaultProfile([string]$Name) {
+    # An empty name clears the default.
+    try { Set-SbDefaultProfile $Ctx $Name }
+    catch { Show-Error $_.Exception.Message; return }
+    if (-not $Name) { Show-Balloon 'No default profile any more.'; return }
+    if (Test-Path -LiteralPath (Get-SbStartupShortcutPath)) {
+        Show-Balloon "'$Name' is now your default profile. SwitchBambu switches to it when you sign in to Windows."
+        return
+    }
+    if (Confirm-SbAction -Icon info -Heading "'$Name' is now your default profile" -Yes 'Turn on' -No 'Not now' `
+            -Text "SwitchBambu switches to your default profile when it starts with Windows, but starting with Windows is off. Turn it on?") {
+        Set-StartWithWindows $true
+    }
+}
+
+function Invoke-DeleteProfile([string]$Name) {
+    $backups = @(Get-SbProfileBackups $Ctx $Name).Count
+    $options = @(); $values = @()
+    if ($backups) { $options = @("Also delete its $backups backup$(if ($backups -ne 1) { 's' })"); $values = @($true) }
+    $r = Show-SbDialog -Icon attention -Heading "Delete '$Name'?" -Primary 'Delete' -Secondary 'Cancel' -Options $options -OptionValues $values `
+        -Text "This removes the Bambu login, printers, presets and settings saved in this profile. They go to the Recycle Bin, so you can still restore them from there."
+    if ($r.Choice -ne 'primary') { return }
+    $withBackups = $backups -and [bool]$r.Options[0]
+    try {
+        [System.Windows.Forms.Cursor]::Current = [System.Windows.Forms.Cursors]::WaitCursor
+        Remove-SbProfile $Ctx $Name -WithBackups:$withBackups | Out-Null
+    }
+    catch { Show-Error $_.Exception.Message; return }
+    finally { [System.Windows.Forms.Cursor]::Current = [System.Windows.Forms.Cursors]::Default }
+    Update-Tray
+    Show-Balloon "Deleted '$Name'. It is in the Recycle Bin if you need it back."
+}
+
+function Invoke-SetProfileColor([string]$Name, [string]$Color) {
+    # An empty colour goes back to the SB logo.
+    try { Set-SbProfileColor $Ctx $Name $Color; Update-Tray }
+    catch { Show-Error $_.Exception.Message }
+}
+
+function Invoke-RestoreBackup([string]$Name, [string]$ZipPath) {
+    $when = (Get-SbBackupTime (Split-Path $ZipPath -Leaf)).ToString('d MMMM yyyy, HH:mm')
+    $isActive = (Get-SbState $Ctx).ActiveName -ieq $Name
+    if (-not (Confirm-SbAction -Heading "Restore '$Name' to $($when)?" -Yes 'Restore' -No 'Cancel' `
+            -Text ("The login, printers, presets and settings in '$Name' go back to how they were then. " +
+                "First, SwitchBambu backs up '$Name' as it is now, so you can undo this by restoring that backup."))) { return }
+    $wasRunning = $false
+    if ($isActive) {
+        $wasRunning = @(Get-SbAppProcesses $Ctx).Count -gt 0
+        if (-not (Close-StudioPolitely "to restore '$Name'" 'Close & Restore')) { return }
+    }
+    try {
+        [System.Windows.Forms.Cursor]::Current = [System.Windows.Forms.Cursors]::WaitCursor
+        Restore-SbBackup $Ctx $Name $ZipPath | Out-Null
+    }
+    catch { Show-Error $_.Exception.Message; return }
+    finally { [System.Windows.Forms.Cursor]::Current = [System.Windows.Forms.Cursors]::Default }
+    Show-Balloon "Restored '$Name' to $when."
+    if ($wasRunning) { Start-Studio }
+}
+
+function Show-StudioUpdateNotice {
+    # Says once when Bambu Studio has been updated since SwitchBambu last looked.
+    try { $u = Test-SbAppUpdated $Ctx } catch { return }
+    if (-not $u) { return }
+    Show-Info "$StudioName was updated" ("$StudioName changed from version $($u.Old) to $($u.New). SwitchBambu was tested with $SbTestedStudioVersion. " +
+        "Switching will most likely keep working, and a backup is made before every switch. " +
+        "If something looks wrong after a switch, see Troubleshooting in the SwitchBambu README.")
+}
+
+function Switch-ToDefaultAtSignIn {
+    # Runs once when SwitchBambu starts with Windows. It never closes Bambu Studio.
+    $default = Get-SbDefaultProfile $Ctx
+    $state = Get-SbState $Ctx
+    if (-not $default -or -not $state.ActiveName -or $state.ActiveName -ceq $default -or $state.SwitchPending) { return }
+    if (@(Get-SbAppProcesses $Ctx).Count -gt 0) {
+        Write-SbLog $Ctx "At sign-in: $StudioName was already open, so stayed on '$($state.ActiveName)' instead of the default '$default'."
+        return
+    }
+    try { Invoke-SbSwitch $Ctx $default; Update-Tray; Show-Balloon "Switched to your default profile, '$default'." }
+    catch { Show-Error $_.Exception.Message; Update-Tray }
+}
+
 function Set-StartWithWindows([bool]$Enabled) {
     $lnk = Get-SbStartupShortcutPath
     if ($Enabled) {
         $cmd = Get-SbLaunchCommand (Join-Path $PSScriptRoot 'SwitchBambu.ps1')
-        New-SbShortcut -Path $lnk -Target $cmd.Target -Arguments $cmd.Arguments -WorkingDirectory $PSScriptRoot -Description 'SwitchBambu tray icon'
+        New-SbShortcut -Path $lnk -Target $cmd.Target -Arguments "$($cmd.Arguments) -AtSignIn" -WorkingDirectory $PSScriptRoot -Description 'SwitchBambu tray icon'
     }
     elseif (Test-Path -LiteralPath $lnk) { Remove-Item -LiteralPath $lnk -Force }
 }
@@ -230,6 +342,8 @@ function Open-Folder([string]$Path) {
 $Glyph = @{
     Add = [char]0xE710; Person = [char]0xE77B; Play = [char]0xE768; Folder = [char]0xE8B7; Save = [char]0xE74E
     FolderOpen = [char]0xE838; Document = [char]0xE8A5; Power = [char]0xE7E8; Close = [char]0xE8BB; More = [char]0xE712
+    People = [char]0xE716; Rename = [char]0xE70F; Delete = [char]0xE74D; Star = [char]0xE734; StarFilled = [char]0xE735
+    Palette = [char]0xE790; History = [char]0xE81C
 }
 
 function Add-MenuItem($Items, [string]$Text, [scriptblock]$OnClick, [string]$Icon = '', [bool]$Checked = $false) {
@@ -244,12 +358,15 @@ function Add-MenuItem($Items, [string]$Text, [scriptblock]$OnClick, [string]$Ico
     return $item
 }
 
-function Add-ProfileItem($Menu, [string]$Name, [bool]$IsActive, [bool]$Compact = $false) {
+function Add-ProfileItem($Menu, [string]$Name, [bool]$IsActive, [bool]$Compact = $false, [bool]$IsDefault = $false) {
+    $color = Get-SbProfileColor $Ctx $Name
     if ($SbThemed) {
         $item = New-Object SwitchBambuUI.SbProfileItem
         $item.Compact = $Compact   # one slim line for the left-click list
         $item.ProfileName = $Name
         $item.IsActive = $IsActive
+        $item.IsDefault = $IsDefault
+        if ($color) { $item.Swatch = [System.Drawing.ColorTranslator]::FromHtml($color) }
         $item.Text = if ($IsActive) { "$Name (active)" } else { "Switch to $Name" }   # read by screen readers
     }
     else {
@@ -282,7 +399,8 @@ function Build-Menu($Menu) {
     }
     [void]$Menu.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator))
 
-    foreach ($name in $state.All) { Add-ProfileItem $Menu $name ($name -ieq $state.ActiveName) }
+    $default = Get-SbDefaultProfile $Ctx
+    foreach ($name in $state.All) { Add-ProfileItem $Menu $name ($name -ieq $state.ActiveName) $false ($name -ceq $default) }
     if (@($state.All).Count) { [void]$Menu.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator)) }
 
     # Everyday actions stay in the main menu.
@@ -290,6 +408,7 @@ function Build-Menu($Menu) {
         Add-MenuItem $Menu.Items 'Save current account as a profile...' { Invoke-SaveCurrent | Out-Null } $Glyph.Person | Out-Null
     }
     Add-MenuItem $Menu.Items 'New profile for another account...' { Invoke-NewProfile } $Glyph.Add | Out-Null
+    if (@($state.All).Count) { Add-ManageMenu $Menu.Items $state $default }
     Add-MenuItem $Menu.Items "Launch $StudioName" { Start-Studio } $Glyph.Play | Out-Null
 
     # Backups, folders, the log and settings go in the "More options" submenu.
@@ -306,6 +425,61 @@ function Build-Menu($Menu) {
 
     [void]$Menu.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator))
     Add-MenuItem $Menu.Items 'Quit SwitchBambu' { $script:tray.Visible = $false; [System.Windows.Forms.Application]::Exit() } $Glyph.Close | Out-Null
+}
+
+# "Manage profiles": one entry per profile, each with Rename, Set as default and Delete.
+# Each command finds its profile's name in its Tag, like the profile rows above.
+function Add-ManageMenu($Items, $State, [string]$Default) {
+    $manage = Add-MenuItem $Items 'Manage profiles' $null $Glyph.People
+    foreach ($name in $State.All) {
+        $isActive = $name -ieq $State.ActiveName
+        $isDefault = $name -ceq $Default
+        $parts = @()
+        if ($isActive) { $parts += 'Active' }
+        if ($isDefault) { $parts += 'Default' }
+        $hint = $parts -join ' / '
+        $label = if ($SbThemed -or -not $hint) { $name } else { "$name  ($hint)" }
+        $p = Add-MenuItem $manage.DropDownItems $label $null $(if ($isDefault) { $Glyph.StarFilled } else { $Glyph.Person })
+        if ($SbThemed -and $hint) { $p.Hint = $hint }
+
+        $rename = Add-MenuItem $p.DropDownItems 'Rename...' { param($s) Invoke-RenameProfile $s.Tag } $Glyph.Rename
+        $rename.Tag = $name
+
+        # Colour: shown in the tray icon and the menu while this profile is in use.
+        $current = Get-SbProfileColor $Ctx $name
+        $colors = Add-MenuItem $p.DropDownItems 'Colour' $null $Glyph.Palette
+        $logo = Add-MenuItem $colors.DropDownItems 'SB logo (no colour)' { param($s) Invoke-SetProfileColor $s.Tag.Name '' } $Glyph.Person (-not $current)
+        $logo.Tag = [pscustomobject]@{ Name = $name; Color = '' }
+        foreach ($c in $ProfileColors.GetEnumerator()) {
+            $ci = Add-MenuItem $colors.DropDownItems $c.Key { param($s) Invoke-SetProfileColor $s.Tag.Name $s.Tag.Color } '' ($current -ieq $c.Value)
+            if ($SbThemed) { $ci.Swatch = [System.Drawing.ColorTranslator]::FromHtml($c.Value) }
+            $ci.Tag = [pscustomobject]@{ Name = $name; Color = $c.Value }
+        }
+
+        # Restore a backup: newest first.
+        $zips = @(Get-SbProfileBackups $Ctx $name | Sort-Object Name -Descending)
+        $restore = Add-MenuItem $p.DropDownItems 'Restore a backup' $null $Glyph.History
+        if ($zips.Count) {
+            foreach ($z in $zips) {
+                $label = (Get-SbBackupTime $z.Name).ToString('d MMM yyyy, HH:mm:ss') + '...'
+                $zi = Add-MenuItem $restore.DropDownItems $label { param($s) Invoke-RestoreBackup $s.Tag.Name $s.Tag.Zip } $Glyph.History
+                $zi.Tag = [pscustomobject]@{ Name = $name; Zip = $z.FullName }
+            }
+        }
+        else { (Add-MenuItem $restore.DropDownItems 'No backups yet' $null '').Enabled = $false }
+
+        if ($isDefault) { $def = Add-MenuItem $p.DropDownItems 'Stop using as default' { Invoke-SetDefaultProfile '' } $Glyph.Star }
+        else { $def = Add-MenuItem $p.DropDownItems 'Set as default' { param($s) Invoke-SetDefaultProfile $s.Tag } $Glyph.StarFilled }
+        $def.Tag = $name
+        if ($isActive) {
+            $del = Add-MenuItem $p.DropDownItems 'Delete (switch to another first)' $null $Glyph.Delete
+            $del.Enabled = $false
+        }
+        else {
+            $del = Add-MenuItem $p.DropDownItems 'Delete...' { param($s) Invoke-DeleteProfile $s.Tag } $Glyph.Delete
+            $del.Tag = $name
+        }
+    }
 }
 
 # The left-click menu: only the profiles, one slim line each, for quick switching.
@@ -370,6 +544,17 @@ try {
     if ($repaired) { Show-Info 'An earlier switch was interrupted' $repaired; Update-Tray }
 }
 catch { Show-Error $_.Exception.Message }
+try {
+    $repaired = Repair-SbInterruptedRestore $Ctx
+    if ($repaired) { Show-Info 'An earlier restore was interrupted' $repaired; Update-Tray }
+}
+catch { Show-Error $_.Exception.Message }
+
+# Say once if Bambu Studio was updated since last time.
+Show-StudioUpdateNotice
+
+# Started with Windows: switch to the default profile, if one is set.
+if ($AtSignIn) { Switch-ToDefaultAtSignIn }
 
 # First run: offer to name the account that is logged in now.
 $state = Get-SbState $Ctx

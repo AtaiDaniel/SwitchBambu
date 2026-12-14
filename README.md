@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/images/hero-banner.png" alt="SwitchBambu: switch Bambu Studio between your Bambu accounts from the tray" width="100%">
+  <img src="docs/images/hero-banner.jpg" alt="SwitchBambu: switch Bambu Studio between your Bambu accounts from the tray" width="100%">
 </p>
 
 <h1 align="center">SwitchBambu</h1>
@@ -31,7 +31,7 @@ SwitchBambu keeps a separate copy of Bambu Studio's settings for each account (w
 
 Your Bambu Studio folder holds your login, so you should know exactly what touches it. Here's what SwitchBambu does:
 
-- **It only renames folders on your own computer.** Switching profiles means renaming one folder out of the way and renaming another one into its place. Nothing is copied over anything, and a profile is never deleted.
+- **It only renames folders on your own computer.** Switching profiles means renaming one folder out of the way and renaming another one into its place. Nothing is copied over anything, and a profile is only deleted when you choose **Delete** for it. Even then it goes to the Recycle Bin, so you can restore it.
 - **It makes no network connections at all.** There is no update check, no tracking and no telemetry. It never reads or sends your password or login token.
 - **It backs up before every switch.** Before each switch, it zips your settings and login into a backup folder. It keeps the 10 newest backups for each profile.
 - **It won't touch files Bambu Studio is using.** If Bambu Studio is open, SwitchBambu asks before closing it. It closes it the normal way, so Studio can ask you to save your work. It never force-closes Studio.
@@ -63,7 +63,7 @@ You need Windows 10 or 11, and Bambu Studio installed and logged in to at least 
 
 **1. Download SwitchBambu.** On this GitHub page, click the green **Code** button, then **Download ZIP**.
 
-<img src="docs/images/install-01-download-zip.png" alt="GitHub Code button with Download ZIP" width="700">
+<img src="docs/images/install-01-download-zip.jpg" alt="GitHub Code button with Download ZIP" width="700">
 
 **2. Unblock the zip.** Windows marks downloaded files as "from the internet". Unblocking now prevents extra warnings later:
    1. Find `SwitchBambu-main.zip` in your **Downloads** folder.
@@ -78,7 +78,7 @@ You need Windows 10 or 11, and Bambu Studio installed and logged in to at least 
 
 **4. Run the installer.** Double-click **`install.cmd`**.
 
-<img src="docs/images/install-03-extract-and-run.png" alt="Extracted folder with install.cmd highlighted" width="700">
+<img src="docs/images/install-03-extract-and-run.jpg" alt="Extracted folder with install.cmd highlighted" width="700">
 
 > **"Windows protected your PC"?** Windows shows this blue box for any script it doesn't recognise. Click **More info**, then **Run anyway**.
 >
@@ -88,7 +88,7 @@ You need Windows 10 or 11, and Bambu Studio installed and logged in to at least 
 
 **5. Click Install.** The SwitchBambu installer window opens. Leave **Start SwitchBambu with Windows** ticked if you want the tray icon to start automatically, then click **Install**. You can change this later from the tray menu.
 
-<img src="docs/images/install-05-installer-window.png" alt="Installer window asking about starting with Windows" width="700">
+<img src="docs/images/install-05-installer-window.png" alt="Installer window asking about starting with Windows" width="420">
 
 **6. Click Finish.** SwitchBambu is now in your Start menu, and its icon appears in the tray next to the clock. If you don't see the icon, click the small **^** arrow. You can delete the downloaded zip and folder now.
 
@@ -102,8 +102,7 @@ The first time SwitchBambu starts, a **Welcome to SwitchBambu** window asks you 
 
 This doesn't move or change anything. SwitchBambu just remembers which account this is.
 
-<img src="docs/images/setup-01-welcome.png" alt="SwitchBambu welcome message" width="420">
-<img src="docs/images/setup-02-name-current-profile.png" alt="Typing Home as the profile name" width="420">
+<img src="docs/images/setup-01-welcome.png" alt="Welcome to SwitchBambu window, with Home typed as the profile name" width="420">
 
 The SB icon in the tray is SwitchBambu. Hover over it to see which profile is active, for example **SwitchBambu: Home**. In its right-click menu, the active profile is the green row with a tick.
 
@@ -121,15 +120,15 @@ If Bambu Studio is open, SwitchBambu asks before closing it: click **Close & Swi
 
 Bambu Studio then opens as if it were freshly installed, logged out. Go through its short welcome screens, then **log in with your second account**. You only need to do this once. From now on, SwitchBambu remembers this login.
 
-<img src="docs/images/setup-05-login-second-account.png" alt="Bambu Studio opening logged out, logging in to the second account" width="700">
+<img src="docs/images/setup-05-login-second-account.jpg" alt="Bambu Studio opening logged out, logging in to the second account" width="700">
 
 > The new profile starts with Bambu Studio's default settings. Printers, presets and preferences from your other account aren't copied, because each account keeps its own.
 
 ### 3. Switch back
 
-Right-click the tray icon and click **Switch to Home**. Bambu Studio closes, switches, and reopens logged in to your Home account.
+Right-click the tray icon and click **Home**. Bambu Studio closes, switches, and reopens logged in to your Home account.
 
-<img src="docs/images/setup-06-switch-profile.png" alt="Tray menu, Switch to Home" width="350">
+<img src="docs/images/setup-06-switch-profile.png" alt="Tray menu with the mouse on Home" width="350">
 
 You can add as many profiles as you like.
 
@@ -145,6 +144,7 @@ You can add as many profiles as you like.
 |---|---|
 | **Your profiles** | The active one has a green dot and a tick. Click any other profile to switch to it: SwitchBambu closes Bambu Studio (after asking), switches, and reopens it. |
 | **New profile for another account...** | Adds a profile for another Bambu account. |
+| **Manage profiles** | One entry per profile, each with **Rename...**, **Colour**, **Restore a backup**, **Set as default** and **Delete...** (see below). |
 | **Launch Bambu Studio** | Opens Bambu Studio with the active profile. |
 | **More options** | Opens a small submenu with the items below. |
 | &nbsp;&nbsp;**Back up current profile now** | Makes an extra backup zip of the active profile. |
@@ -153,6 +153,14 @@ You can add as many profiles as you like.
 | &nbsp;&nbsp;**View log** | Opens the list of everything SwitchBambu has done. |
 | &nbsp;&nbsp;**Start SwitchBambu with Windows** | Turns automatic start on or off. A tick means it's on. |
 | **Quit SwitchBambu** | Closes the tray icon. Bambu Studio keeps working with whichever profile is active. |
+
+### Manage profiles
+
+- **Rename...** changes only the name. The account, printers and settings stay as they are, and the profile's backups are renamed with it. You can rename the active profile too, even with Bambu Studio open.
+- **Colour** gives the profile its own colour. While it's active, the tray icon becomes a small badge with the profile's first letter in that colour, so you can see at a glance which account you're on. The profile's dot in the menu takes the colour too. **SB logo** goes back to the normal icon.
+- **Restore a backup** lists the profile's backups, newest first. Pick one to put the profile back the way it was then: login, printers, presets and settings. SwitchBambu first backs up the profile as it is now, so you can undo a restore by restoring that newest backup. If the profile is the active one, Bambu Studio is closed first (after asking) and reopened afterwards.
+- **Set as default** picks the profile SwitchBambu switches to when you sign in to Windows, for example **Work** on your work PC. It needs **Start SwitchBambu with Windows** to be on, and SwitchBambu offers to turn that on. If Bambu Studio is already open at sign-in, SwitchBambu leaves it alone. The default profile shows **Default** under its name in the menu.
+- **Delete...** removes a profile, including its Bambu login, and optionally its backups. Everything goes to the Windows **Recycle Bin**, so you can restore it from there. You can't delete the active profile: switch to another one first.
 
 You can open Bambu Studio any way you like: the Start menu, a desktop shortcut, or double-clicking a `.3mf` file. It always uses the active profile.
 
@@ -177,13 +185,13 @@ Bambu Studio was probably still open during the switch. That can happen if it wa
 Make sure you finished logging in, then let Bambu Studio sync before closing it. SwitchBambu keeps whatever Bambu Studio saved when it closed.
 
 **Bambu Studio was updated and something broke.**
-SwitchBambu is built to stop safely instead of guessing. If a switch fails, you get a message saying nothing was changed, with details in the log. Your last backups are in the backups folder: each zip is a copy of `%APPDATA%\BambuStudio` without the large folders Bambu Studio re-creates by itself (`plugins`, `log`, `cache` and `hms`). Please [open an issue](../../issues) and include the end of the log.
+SwitchBambu notices when Bambu Studio is updated and tells you once, with the version it was tested with. SwitchBambu is built to stop safely instead of guessing. If a switch fails, you get a message saying nothing was changed, with details in the log. To go back to an earlier state, use **Manage profiles**, the profile, then **Restore a backup**. Your last backups are in the backups folder: each zip is a copy of `%APPDATA%\BambuStudio` without the large folders Bambu Studio re-creates by itself (`plugins`, `log`, `cache` and `hms`). Please [open an issue](../../issues) and include the end of the log.
 
 **Where are my profiles?**
 The active one is always `%APPDATA%\BambuStudio`. The others are in `%APPDATA%\SwitchBambu\Profiles\BambuStudio`, one folder per profile. To get there, right-click the tray icon and choose **More options**, then **Open profiles folder**. You can also paste `%APPDATA%\SwitchBambu` into the Explorer address bar.
 
 **Can I rename or delete a profile?**
-Not from the menu yet. Delete it yourself: quit SwitchBambu, then delete that profile's folder from the profiles folder. Don't touch `%APPDATA%\BambuStudio`, because that's the active one. Rename a profile the same way, by renaming its folder; the folder name is the profile name.
+Yes: right-click the tray icon, choose **Manage profiles**, then the profile. See [Manage profiles](#manage-profiles). A deleted profile is in the Recycle Bin. To get it back, restore it from there, then restart SwitchBambu.
 
 **SwitchBambu said a switch was interrupted.**
 This happens if Windows shut down in the middle of a switch. SwitchBambu checks the folders and finishes or undoes the switch automatically. If it can't tell what happened, it changes nothing and names the folders to check.

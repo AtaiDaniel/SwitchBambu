@@ -461,7 +461,7 @@ namespace SwitchBambuUI
             if (!string.IsNullOrEmpty(Body))
                 y = AddLabel(Body, Theme.Body(14), Theme.TextSecondary, textX, y, textW, align).Bottom;
             if (!string.IsNullOrEmpty(Note))
-                y = AddLabel(Note, Theme.Body(12.5f), Theme.TextMuted, textX, y + Theme.S(10), textW, align).Bottom;
+                y = AddLabel(Note, Theme.Body(13), Theme.TextMuted, textX, y + Theme.S(10), textW, align).Bottom;
 
             if (InputLabel != null)
             {
@@ -733,6 +733,8 @@ namespace SwitchBambuUI
     public class SbProfileItem : ToolStripMenuItem
     {
         public bool IsActive;
+        public bool IsDefault;             // the profile used when SwitchBambu starts with Windows
+        public Color Swatch = Color.Empty; // the profile's chosen colour, if any
         public string ProfileName = "";
         bool compact;
 
@@ -761,12 +763,15 @@ namespace SwitchBambuUI
             if (IsActive)
             {
                 int d = Theme.S(compact ? 8 : 10);
-                using (SolidBrush b = new SolidBrush(Theme.Accent)) g.FillEllipse(b, cx - d / 2f, cy - d / 2f, d, d);
+                using (SolidBrush b = new SolidBrush(Swatch.IsEmpty ? Theme.Accent : Swatch)) g.FillEllipse(b, cx - d / 2f, cy - d / 2f, d, d);
             }
             else
             {
                 int d = Theme.S(compact ? 12 : 14);
-                using (Pen p = new Pen(Theme.TextMuted, Theme.S(1.5f))) g.DrawEllipse(p, cx - d / 2f, cy - d / 2f, d, d);
+                if (Swatch.IsEmpty)
+                    using (Pen p = new Pen(Theme.TextMuted, Theme.S(1.5f))) g.DrawEllipse(p, cx - d / 2f, cy - d / 2f, d, d);
+                else
+                    using (SolidBrush b = new SolidBrush(Swatch)) g.FillEllipse(b, cx - d / 2f, cy - d / 2f, d, d);
             }
 
             TextFormatFlags f = TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis;
@@ -786,7 +791,9 @@ namespace SwitchBambuUI
                 {
                     int top = (Height - name.Height - small.Height) / 2;
                     TextRenderer.DrawText(g, ProfileName, name, new Rectangle(x, top, w, name.Height), Theme.Text, back, f);
-                    TextRenderer.DrawText(g, IsActive ? "Active" : "Click to switch", small,
+                    string status = IsActive ? "Active" : "Click to switch";
+                    if (IsDefault) status = IsActive ? "Active \u00B7 Default" : "Default \u00B7 Click to switch";
+                    TextRenderer.DrawText(g, status, small,
                         new Rectangle(x, top + name.Height, w, small.Height), IsActive ? Theme.TextSecondary : Theme.TextMuted, back, f);
                 }
             }
@@ -802,6 +809,8 @@ namespace SwitchBambuUI
     public class SbActionItem : ToolStripMenuItem
     {
         public string Glyph;
+        public string Hint;                // small grey text on the right, e.g. "Active"
+        public Color Swatch = Color.Empty; // drawn as a colour circle instead of the icon
 
         public SbActionItem() { AutoSize = false; Size = new Size(Theme.S(300), Theme.S(34)); }
 
@@ -822,15 +831,32 @@ namespace SwitchBambuUI
             Color back = Selected && Enabled ? Theme.RowHover : Theme.Surface;
             TextFormatFlags f = TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.VerticalCenter;
 
-            Font iconFont = Theme.IconFont(15);
+            if (!Swatch.IsEmpty)
+            {
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                float d = Theme.S(14);
+                using (SolidBrush b = new SolidBrush(Swatch)) g.FillEllipse(b, Theme.S(28) - d / 2f, (Height - d) / 2f, d, d);
+            }
+            Font iconFont = Swatch.IsEmpty ? Theme.IconFont(15) : null;
             if (iconFont != null && !string.IsNullOrEmpty(Glyph))
             {
                 using (iconFont)
                     TextRenderer.DrawText(g, Glyph, iconFont, new Rectangle(Theme.S(18), 0, Theme.S(20), Height),
                         Theme.TextSecondary, back, f | TextFormatFlags.HorizontalCenter);
             }
+            int textRight = Width - Theme.S(42);
+            if (!string.IsNullOrEmpty(Hint))
+            {
+                using (Font small = Theme.Body(12))
+                {
+                    Size hs = TextRenderer.MeasureText(g, Hint, small, Size.Empty, f);
+                    TextRenderer.DrawText(g, Hint, small, new Rectangle(textRight - hs.Width, 0, hs.Width, Height),
+                        Theme.TextMuted, back, f);
+                    textRight -= hs.Width + Theme.S(10);
+                }
+            }
             using (Font font = Theme.Body(14))
-                TextRenderer.DrawText(g, Text, font, new Rectangle(Theme.S(48), 0, Width - Theme.S(90), Height),
+                TextRenderer.DrawText(g, Text, font, new Rectangle(Theme.S(48), 0, textRight - Theme.S(48), Height),
                     Enabled ? Theme.Text : Theme.TextMuted, back, f | TextFormatFlags.EndEllipsis);
 
             if (Checked)

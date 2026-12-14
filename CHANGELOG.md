@@ -1,6 +1,24 @@
 # Changelog
 
-## 1.0.0 (unreleased)
+## 1.1.0 (2026-12-14)
+
+- **Manage profiles** in the tray menu, with these commands for each profile:
+  - **Rename...**: renames the profile and its backups. The active profile can be renamed while Bambu Studio is open.
+  - **Set as default**: SwitchBambu switches to this profile when it starts with Windows, unless Bambu Studio is
+    already open.
+  - **Delete...**: sends a parked profile, and optionally its backups, to the Recycle Bin. The active profile can't
+    be deleted.
+- **Restore a backup** under Manage profiles: puts a profile back the way it was in one of its backups. The current
+  state is backed up first, and an interrupted restore is undone on the next start.
+- **Colour** under Manage profiles: the tray icon becomes a badge with the profile's first letter in that colour.
+- SwitchBambu notices when Bambu Studio is updated and says so once, with the version it was tested with.
+- The default profile shows **Default** under its name in the menu.
+- The name windows say that a profile name is only a label: you log in inside Bambu Studio, and SwitchBambu never
+  asks for your password.
+- The **Start with Windows** shortcut now passes `-AtSignIn`, so a default profile is only applied at sign-in, not
+  every time SwitchBambu is started. Reinstall, or turn **Start with Windows** off and on, to update an existing shortcut.
+
+## 1.0.0 (2026-12-14)
 
 First version, named SwitchBambu.
 

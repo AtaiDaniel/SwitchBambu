@@ -77,7 +77,8 @@ try {
     # 3. Start with Windows, as chosen. (When updating, unticking removes it.)
     $startup = Get-SbStartupShortcutPath
     if ($autoStart) {
-        New-SbShortcut -Path $startup -Target $launch.Target -Arguments $launch.Arguments `
+        # -AtSignIn: at sign-in, SwitchBambu switches to your default profile (if you set one).
+        New-SbShortcut -Path $startup -Target $launch.Target -Arguments "$($launch.Arguments) -AtSignIn" `
             -WorkingDirectory $installDir -Description 'SwitchBambu tray icon' -IconLocation $appIcon
     }
     elseif (Test-Path -LiteralPath $startup) { Remove-Item -LiteralPath $startup -Force }

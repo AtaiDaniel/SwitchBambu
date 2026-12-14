@@ -32,16 +32,24 @@
     from step 2 lets SwitchBambu finish or undo the switch the next time it
     starts (see Repair-SbInterruptedSwitch).
 
-    SwitchBambu never deletes a profile. The only files it ever deletes are
-    its own: the "switch in progress" note, unfinished backup zips
-    (".zip.partial"), and its oldest backup zips (it keeps the newest
+    SwitchBambu deletes a profile only when you choose "Delete" for it under
+    Manage profiles, and then it sends it to the Windows Recycle Bin, so it
+    can still be restored (see Remove-SbProfile). Restoring a backup also
+    sends the profile's replaced folder to the Recycle Bin, after backing it
+    up first (see Restore-SbBackup). The only other files it
+    deletes are its own: the "switch in progress" note, unfinished backup
+    zips (".zip.partial"), and its oldest backup zips (it keeps the newest
     $SbBackupsToKeep per profile).
 #>
 
 Set-StrictMode -Version 2.0
 
 # The SwitchBambu version, shown by the installer. Keep in step with CHANGELOG.md.
-$SbVersion = '1.0.0'
+$SbVersion = '1.1.0'
+
+# The Bambu Studio version SwitchBambu was last tested with. When Studio is
+# updated, SwitchBambu says so once (see Test-SbAppUpdated).
+$SbTestedStudioVersion = '02.09.02.65'
 
 # How many backup zips to keep per profile. Older ones are removed.
 $SbBackupsToKeep = 10
@@ -98,6 +106,9 @@ function New-SbContext {
         BackupsDir   = Join-Path (Join-Path $stateDir 'Backups') $AppKey
         LogFile      = Join-Path $stateDir 'SwitchBambu.log'
         JournalFile  = Join-Path $stateDir "switch-in-progress-$AppKey.json"
+        SettingsFile = Join-Path $stateDir "settings-$AppKey.json"       # default profile, colours, Studio version
+        RestoreDir   = Join-Path (Join-Path $stateDir 'Restoring') $AppKey  # work folder while a backup is restored
+        RestoreJournal = Join-Path $stateDir "restore-in-progress-$AppKey.json"
     }
 }
 
@@ -314,6 +325,230 @@ function New-SbEmptyProfile {
 }
 
 # ---------------------------------------------------------------------------
+# Managing profiles: default, rename, delete
+# ---------------------------------------------------------------------------
+
+function Get-SbSettings {
+    <#
+        Reads settings-BambuStudio.json, a small file with your choices:
+          DefaultProfile     - the profile to use when SwitchBambu starts with Windows
+          Colors             - a colour per profile, e.g. { "Work": "#2F80ED" }
+          LastStudioVersion  - the Bambu Studio version seen last time
+        Returns a hashtable. A missing or damaged file gives empty settings.
+    #>
+    param([Parameter(Mandatory)]$Ctx)
+    $settings = @{ DefaultProfile = $null; Colors = @{}; LastStudioVersion = $null }
+    if (-not (Test-Path -LiteralPath $Ctx.SettingsFile)) { return $settings }
+    try { $s = Get-Content -LiteralPath $Ctx.SettingsFile -Raw -Encoding UTF8 | ConvertFrom-Json } catch { return $settings }
+    if (-not $s) { return $settings }
+    foreach ($key in 'DefaultProfile', 'LastStudioVersion') {
+        if ($s.PSObject.Properties[$key] -and $s.$key) { $settings[$key] = [string]$s.$key }
+    }
+    if ($s.PSObject.Properties['Colors'] -and $s.Colors) {
+        foreach ($p in $s.Colors.PSObject.Properties) { $settings.Colors[$p.Name] = [string]$p.Value }
+    }
+    return $settings
+}
+
+function Save-SbSettings {
+    param([Parameter(Mandatory)]$Ctx, [Parameter(Mandatory)][hashtable]$Settings)
+    Initialize-SbFolders $Ctx
+    $json = [pscustomobject]@{
+        DefaultProfile    = $Settings.DefaultProfile
+        Colors            = [pscustomobject]$Settings.Colors
+        LastStudioVersion = $Settings.LastStudioVersion
+    } | ConvertTo-Json
+    Set-Content -LiteralPath $Ctx.SettingsFile -Value $json -Encoding UTF8
+}
+
+function Get-SbDefaultProfile {
+    <#
+        Returns the default profile's name, or $null. The default is the
+        profile SwitchBambu switches to when it starts with Windows.
+    #>
+    param([Parameter(Mandatory)]$Ctx)
+    $name = (Get-SbSettings $Ctx).DefaultProfile
+    if (-not $name) { return $null }
+    # Only report it if that profile still exists, with its exact spelling.
+    $match = @((Get-SbState $Ctx).All | Where-Object { $_ -ieq $name })
+    if ($match.Count) { return $match[0] }
+    return $null
+}
+
+function Set-SbDefaultProfile {
+    <# Makes $Name the default profile. An empty $Name means "no default". #>
+    param([Parameter(Mandatory)]$Ctx, [string]$Name)
+    if ($Name -and -not (Test-SbProfileExists $Ctx $Name)) { throw "There is no profile called '$Name'." }
+    $s = Get-SbSettings $Ctx
+    $s.DefaultProfile = $(if ($Name) { $Name } else { $null })
+    Save-SbSettings $Ctx $s
+    if ($Name) { Write-SbLog $Ctx "Default profile set to '$Name'." } else { Write-SbLog $Ctx 'Default profile cleared.' }
+}
+
+function Get-SbProfileColor {
+    <# Returns the colour chosen for a profile, such as "#2F80ED", or $null. #>
+    param([Parameter(Mandatory)]$Ctx, [Parameter(Mandatory)][string]$Name)
+    $colors = (Get-SbSettings $Ctx).Colors
+    foreach ($key in $colors.Keys) { if ($key -ieq $Name) { return $colors[$key] } }
+    return $null
+}
+
+function Set-SbProfileColor {
+    <# Sets a profile's colour ("#RRGGBB"). An empty $Color removes it. #>
+    param([Parameter(Mandatory)]$Ctx, [Parameter(Mandatory)][string]$Name, [string]$Color)
+    if ($Color -and $Color -notmatch '^#[0-9A-Fa-f]{6}$') { throw "'$Color' is not a colour like #2F80ED." }
+    $s = Get-SbSettings $Ctx
+    foreach ($key in @($s.Colors.Keys)) { if ($key -ieq $Name) { $s.Colors.Remove($key) } }
+    if ($Color) { $s.Colors[$Name] = $Color.ToUpperInvariant() }
+    Save-SbSettings $Ctx $s
+}
+
+function Get-SbAppVersion {
+    <# Returns the installed Bambu Studio version, e.g. "02.09.02.65", or $null. #>
+    param([Parameter(Mandatory)]$Ctx)
+    $exe = Find-SbAppExe $Ctx
+    if (-not $exe) { return $null }
+    try { $v = (Get-Item -LiteralPath $exe).VersionInfo.FileVersion } catch { return $null }
+    if ($v) { return $v.Trim() }
+    return $null
+}
+
+function Test-SbAppUpdated {
+    <#
+        Compares the installed Bambu Studio version with the one seen last
+        time, and remembers the new one. Returns $null when nothing changed
+        (or on the very first check), otherwise an object with Old and New.
+    #>
+    param([Parameter(Mandatory)]$Ctx)
+    $now = Get-SbAppVersion $Ctx
+    if (-not $now) { return $null }
+    $s = Get-SbSettings $Ctx
+    $before = $s.LastStudioVersion
+    if ($before -eq $now) { return $null }
+    $s.LastStudioVersion = $now
+    Save-SbSettings $Ctx $s
+    if (-not $before) { return $null }
+    Write-SbLog $Ctx "$($Ctx.App.DisplayName) was updated from $before to $now (SwitchBambu was tested with $SbTestedStudioVersion)."
+    return [pscustomobject]@{ Old = $before; New = $now }
+}
+
+function Get-SbProfileBackups {
+    <#
+        Returns the backup zips of one profile. The exact pattern makes sure
+        "Home" never matches the backups of "Home 2".
+    #>
+    param([Parameter(Mandatory)]$Ctx, [Parameter(Mandatory)][string]$Name)
+    if (-not (Test-Path -LiteralPath $Ctx.BackupsDir)) { return @() }
+    $pattern = '^' + [regex]::Escape($Name) + ' \d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}-\d{3}\.zip$'
+    return @(Get-ChildItem -LiteralPath $Ctx.BackupsDir -File | Where-Object { $_.Name -match $pattern })
+}
+
+function Assert-SbNothingPending {
+    <# Refuses to change profiles while an interrupted switch or restore still needs repairing. #>
+    param([Parameter(Mandatory)]$Ctx)
+    if ((Test-Path -LiteralPath $Ctx.JournalFile) -or (Test-Path -LiteralPath $Ctx.RestoreJournal)) {
+        throw 'An earlier switch or restore was interrupted. Restart SwitchBambu so it can finish or undo that first.'
+    }
+}
+
+function Get-SbExactProfileName {
+    <# Returns the profile's name as stored (e.g. "Work" for "work"), or throws if there is none. #>
+    param([Parameter(Mandatory)]$Ctx, [Parameter(Mandatory)][string]$Name)
+    $match = @((Get-SbState $Ctx).All | Where-Object { $_ -ieq $Name })
+    if (-not $match.Count) { throw "There is no profile called '$Name'." }
+    return $match[0]
+}
+
+function Rename-SbProfile {
+    <#
+        Renames a profile: its folder (if it is parked), the name in its
+        marker file, its backup zips and the default setting. Nothing inside
+        the profile changes, so its login and settings stay as they are.
+        Bambu Studio may stay open: the active folder itself is not moved.
+    #>
+    param([Parameter(Mandatory)]$Ctx, [Parameter(Mandatory)][string]$Name, [Parameter(Mandatory)][string]$NewName)
+    $problem = Test-SbProfileName $NewName
+    if ($problem) { throw $problem }
+    Assert-SbNothingPending $Ctx
+    $Name = Get-SbExactProfileName $Ctx $Name
+    if ($NewName -ceq $Name) { return }
+    if ($NewName -ine $Name -and (Test-SbProfileExists $Ctx $NewName)) { throw "There is already a profile called '$NewName'." }
+    $wasDefault = (Get-SbDefaultProfile $Ctx) -ceq $Name
+    $color = Get-SbProfileColor $Ctx $Name
+
+    $state = Get-SbState $Ctx
+    if ($state.ActiveName -ceq $Name) {
+        Set-SbMarker $Ctx.ActiveDir $NewName
+    }
+    else {
+        $from = Join-Path $Ctx.ProfilesDir $Name
+        $to = Join-Path $Ctx.ProfilesDir $NewName
+        if ($NewName -ieq $Name) {
+            # Only the capitals change. Windows sees that as the same folder,
+            # so rename it in two steps, through a temporary name.
+            $temp = Join-Path $Ctx.ProfilesDir ("$Name.renaming-" + [guid]::NewGuid().ToString('N').Substring(0, 8))
+            Move-SbFolder $from $temp
+            try { Move-SbFolder $temp $to } catch { Move-SbFolder $temp $from; throw }
+        }
+        else {
+            if (Test-Path -LiteralPath $to) { throw "The folder '$to' already exists; nothing was changed." }
+            Move-SbFolder $from $to
+        }
+        Set-SbMarker $to $NewName
+    }
+
+    # Keep the backups with the profile: "Work 2026-...zip" -> "Office 2026-...zip".
+    foreach ($zip in (Get-SbProfileBackups $Ctx $Name)) {
+        $newZip = $NewName + $zip.Name.Substring($Name.Length)
+        if (-not (Test-Path -LiteralPath (Join-Path $zip.DirectoryName $newZip))) { Rename-Item -LiteralPath $zip.FullName -NewName $newZip }
+    }
+    if ($wasDefault) { Set-SbDefaultProfile $Ctx $NewName }
+    if ($color) { Set-SbProfileColor $Ctx $Name ''; Set-SbProfileColor $Ctx $NewName $color }
+    Write-SbLog $Ctx "Renamed profile '$Name' to '$NewName'."
+}
+
+function Remove-SbProfile {
+    <#
+        Deletes a parked profile: its folder and, with -WithBackups, its backup
+        zips. They go to the Windows Recycle Bin, so they can be restored from
+        there. The active profile cannot be deleted; switch to another first.
+        -Permanently skips the Recycle Bin (used by the tests only).
+        Returns the number of backups removed.
+    #>
+    param([Parameter(Mandatory)]$Ctx, [Parameter(Mandatory)][string]$Name, [switch]$WithBackups, [switch]$Permanently)
+    Assert-SbNothingPending $Ctx
+    $Name = Get-SbExactProfileName $Ctx $Name
+    if ((Get-SbState $Ctx).ActiveName -ieq $Name) { throw "'$Name' is the active profile. Switch to another profile first, then delete it." }
+    $dir = Join-Path $Ctx.ProfilesDir $Name
+    if (-not (Test-Path -LiteralPath $dir)) { throw "The folder '$dir' was not found; nothing was changed." }
+
+    if (-not $Permanently) { Add-Type -AssemblyName Microsoft.VisualBasic }
+    $wasDefault = (Get-SbDefaultProfile $Ctx) -ceq $Name
+    if ($Permanently) { Remove-Item -LiteralPath $dir -Recurse -Force }
+    else {
+        [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory($dir,
+            [Microsoft.VisualBasic.FileIO.UIOption]::OnlyErrorDialogs, [Microsoft.VisualBasic.FileIO.RecycleOption]::SendToRecycleBin)
+    }
+    Write-SbLog $Ctx "Deleted profile '$Name' ($dir)$(if (-not $Permanently) { ' to the Recycle Bin' })."
+    if ($wasDefault) { Set-SbDefaultProfile $Ctx '' }
+    if (Get-SbProfileColor $Ctx $Name) { Set-SbProfileColor $Ctx $Name '' }
+
+    $removed = 0
+    if ($WithBackups) {
+        foreach ($zip in (Get-SbProfileBackups $Ctx $Name)) {
+            if ($Permanently) { Remove-Item -LiteralPath $zip.FullName -Force }
+            else {
+                [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($zip.FullName,
+                    [Microsoft.VisualBasic.FileIO.UIOption]::OnlyErrorDialogs, [Microsoft.VisualBasic.FileIO.RecycleOption]::SendToRecycleBin)
+            }
+            $removed++
+        }
+        if ($removed) { Write-SbLog $Ctx "Deleted $removed backup(s) of '$Name'." }
+    }
+    return $removed
+}
+
+# ---------------------------------------------------------------------------
 # Backups
 # ---------------------------------------------------------------------------
 
@@ -327,6 +562,18 @@ function Backup-SbActive {
     param([Parameter(Mandatory)]$Ctx)
     if (-not (Test-Path -LiteralPath $Ctx.ActiveDir)) { return $null }
     Assert-SbAppClosed $Ctx
+    $name = Get-SbMarker $Ctx.ActiveDir
+    if (-not $name) { $name = '(unnamed)' }
+    return Backup-SbFolder $Ctx $Ctx.ActiveDir $name
+}
+
+function Backup-SbFolder {
+    <#
+        Zips one profile folder (active or parked) into the backups folder as
+        "<Name> <date and time>.zip". Used by Backup-SbActive and before a
+        backup is restored. Returns the path of the new zip.
+    #>
+    param([Parameter(Mandatory)]$Ctx, [Parameter(Mandatory)][string]$Dir, [Parameter(Mandatory)][string]$Name)
     Initialize-SbFolders $Ctx
     Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
 
@@ -338,13 +585,12 @@ function Backup-SbActive {
         Write-SbLog $Ctx "Removed unfinished backup $($stale.FullName)."
     }
 
-    $name = Get-SbMarker $Ctx.ActiveDir
-    if (-not $name) { $name = '(unnamed)' }
+    $name = $Name
     $stamp = Get-Date -Format 'yyyy-MM-dd_HH-mm-ss-fff'
     $zipPath = Join-Path $Ctx.BackupsDir "$name $stamp.zip"
     $partial = "$zipPath.partial"
 
-    $root = (Get-Item -LiteralPath $Ctx.ActiveDir).FullName.TrimEnd('\', '/')
+    $root = (Get-Item -LiteralPath $Dir).FullName.TrimEnd('\', '/')
     $stream = [System.IO.File]::Open($partial, [System.IO.FileMode]::CreateNew)
     try {
         $zip = New-Object System.IO.Compression.ZipArchive($stream, [System.IO.Compression.ZipArchiveMode]::Create)
@@ -368,15 +614,184 @@ function Backup-SbActive {
     Write-SbLog $Ctx "Backed up profile '$name' to $zipPath."
 
     # Keep only the newest backups for this profile.
-    # (The exact pattern makes sure "Home" never matches "Home 2"'s backups.)
-    $pattern = '^' + [regex]::Escape($name) + ' \d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}-\d{3}\.zip$'
-    $old = @(Get-ChildItem -LiteralPath $Ctx.BackupsDir -File | Where-Object { $_.Name -match $pattern } |
-        Sort-Object Name -Descending | Select-Object -Skip $SbBackupsToKeep)
+    $old = @(Get-SbProfileBackups $Ctx $name | Sort-Object Name -Descending | Select-Object -Skip $SbBackupsToKeep)
     foreach ($f in $old) {
         Remove-Item -LiteralPath $f.FullName -Force
         Write-SbLog $Ctx "Removed old backup $($f.FullName)."
     }
     return $zipPath
+}
+
+# ---------------------------------------------------------------------------
+# Restoring a backup
+# ---------------------------------------------------------------------------
+
+function Get-SbBackupTime {
+    <# Reads the date and time from a backup's file name, e.g. "Work 2026-12-14_14-42-47-578.zip". #>
+    param([Parameter(Mandatory)][string]$FileName)
+    $m = [regex]::Match($FileName, '(\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}-\d{3})\.zip$')
+    if (-not $m.Success) { return $null }
+    return [datetime]::ParseExact($m.Groups[1].Value, 'yyyy-MM-dd_HH-mm-ss-fff', [Globalization.CultureInfo]::InvariantCulture)
+}
+
+function Move-SbSkippedFolders {
+    <#
+        Moves the folders that backups leave out (plugins, log, cache, hms)
+        from one folder to another, so a restored profile keeps its network
+        plugin and does not have to download it again.
+    #>
+    param([Parameter(Mandatory)][string]$From, [Parameter(Mandatory)][string]$To)
+    foreach ($f in $SbBackupSkipFolders) {
+        $src = Join-Path $From $f
+        $dst = Join-Path $To $f
+        if ((Test-Path -LiteralPath $src) -and -not (Test-Path -LiteralPath $dst)) { Move-SbFolder $src $dst }
+    }
+}
+
+function Remove-SbFolderSafely {
+    <# Sends a folder to the Recycle Bin, or deletes it with -Permanently (tests). #>
+    param([Parameter(Mandatory)][string]$Dir, [switch]$Permanently)
+    if ($Permanently) { Remove-Item -LiteralPath $Dir -Recurse -Force; return }
+    Add-Type -AssemblyName Microsoft.VisualBasic
+    [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory($Dir,
+        [Microsoft.VisualBasic.FileIO.UIOption]::OnlyErrorDialogs, [Microsoft.VisualBasic.FileIO.RecycleOption]::SendToRecycleBin)
+}
+
+function Restore-SbBackup {
+    <#
+        Puts a profile back the way it was in one of its backup zips.
+        Bambu Studio must be closed if the profile is the active one.
+
+          1. unpacks the zip into %APPDATA%\SwitchBambu\Restoring (if this
+             fails, nothing has changed),
+          2. makes a fresh backup of the profile as it is now, so the restore
+             can be undone by restoring that backup,
+          3. moves the folders backups leave out (such as the network plugin)
+             into the unpacked copy,
+          4. writes a "restore in progress" note, then swaps the folders by
+             renaming: the current folder out, the unpacked copy in,
+          5. sends the replaced folder to the Recycle Bin.
+
+        If the computer stops during step 4, Repair-SbInterruptedRestore puts
+        the original folder back the next time SwitchBambu starts.
+        Returns the path of the backup made in step 2.
+    #>
+    param([Parameter(Mandatory)]$Ctx, [Parameter(Mandatory)][string]$Name, [Parameter(Mandatory)][string]$ZipPath, [switch]$Permanently)
+    Assert-SbNothingPending $Ctx
+    $Name = Get-SbExactProfileName $Ctx $Name
+    if (-not (Test-Path -LiteralPath $ZipPath)) { throw "The backup '$ZipPath' was not found; nothing was changed." }
+    $isActive = (Get-SbState $Ctx).ActiveName -ceq $Name
+    if ($isActive) { Assert-SbAppClosed $Ctx; $target = $Ctx.ActiveDir }
+    else { $target = Join-Path $Ctx.ProfilesDir $Name }
+    if (-not (Test-Path -LiteralPath $target)) { throw "The folder '$target' was not found; nothing was changed." }
+
+    if (-not (Test-Path -LiteralPath $Ctx.RestoreDir)) { New-Item -ItemType Directory -Path $Ctx.RestoreDir -Force | Out-Null }
+    $tag = [guid]::NewGuid().ToString('N').Substring(0, 8)
+    $staging = Join-Path $Ctx.RestoreDir "unpacked-$tag"
+    $replaced = Join-Path $Ctx.RestoreDir "replaced-$tag"
+
+    # Step 1: unpack.
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    try {
+        [System.IO.Compression.ZipFile]::ExtractToDirectory($ZipPath, $staging)
+        if (-not (Get-ChildItem -LiteralPath $staging -Force | Select-Object -First 1)) { throw 'The backup is empty.' }
+    }
+    catch {
+        if (Test-Path -LiteralPath $staging) { Remove-Item -LiteralPath $staging -Recurse -Force -ErrorAction SilentlyContinue }
+        throw "Could not unpack the backup, so nothing was changed. $($_.Exception.Message)"
+    }
+
+    # Step 2: back up the profile as it is now.
+    try { $undoZip = Backup-SbFolder $Ctx $target $Name }
+    catch { Remove-Item -LiteralPath $staging -Recurse -Force -ErrorAction SilentlyContinue; throw }
+
+    # Step 3: keep the plugin and other re-creatable folders.
+    try { Move-SbSkippedFolders $target $staging }
+    catch {
+        Move-SbSkippedFolders $staging $target
+        Remove-Item -LiteralPath $staging -Recurse -Force -ErrorAction SilentlyContinue
+        throw "Could not prepare the restore (is a file in the profile open?). Nothing was changed. $($_.Exception.Message)"
+    }
+
+    # Step 4: swap, with a note in case the computer stops half-way.
+    $note = [pscustomobject]@{ Profile = $Name; Target = $target; Staging = $staging; Replaced = $replaced; Started = (Get-Date -Format 'o') }
+    Set-Content -LiteralPath $Ctx.RestoreJournal -Value ($note | ConvertTo-Json) -Encoding UTF8
+    Write-SbLog $Ctx "Restoring '$Name' from $ZipPath."
+    try { Move-SbFolder $target $replaced }
+    catch {
+        Move-SbSkippedFolders $staging $target
+        Remove-Item -LiteralPath $staging -Recurse -Force -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $Ctx.RestoreJournal -Force
+        throw "Could not move the current profile aside (is a file in it open?). Nothing was changed. $($_.Exception.Message)"
+    }
+    try { Move-SbFolder $staging $target }
+    catch {
+        $err = $_.Exception.Message
+        Move-SbFolder $replaced $target
+        Move-SbSkippedFolders $staging $target
+        Remove-Item -LiteralPath $staging -Recurse -Force -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $Ctx.RestoreJournal -Force
+        throw "Could not put the backup in place, so the restore was undone. Nothing was changed. $err"
+    }
+    Set-SbMarker $target $Name   # the backup's marker could carry an older name
+    Remove-Item -LiteralPath $Ctx.RestoreJournal -Force
+
+    # Step 5: the replaced folder is also in the backup from step 2.
+    try { Remove-SbFolderSafely $replaced -Permanently:$Permanently }
+    catch { Write-SbLog $Ctx "Restore: could not remove the old copy at $replaced. You can delete it yourself. $($_.Exception.Message)" }
+    Write-SbLog $Ctx "Restored '$Name' from $ZipPath. Its previous state was saved as $undoZip."
+    return $undoZip
+}
+
+function Repair-SbInterruptedRestore {
+    <#
+        Called at startup. If a restore was interrupted, puts the profile's
+        original folder back (or confirms the restore finished), and tidies
+        the Restoring work folder. Returns a sentence, or $null if there was
+        nothing to do.
+    #>
+    param([Parameter(Mandatory)]$Ctx)
+    $result = $null
+    if (Test-Path -LiteralPath $Ctx.RestoreJournal) {
+        $j = Get-Content -LiteralPath $Ctx.RestoreJournal -Raw -Encoding UTF8 | ConvertFrom-Json
+        $targetThere = Test-Path -LiteralPath $j.Target
+        $stagingThere = Test-Path -LiteralPath $j.Staging
+        $replacedThere = Test-Path -LiteralPath $j.Replaced
+        if (-not $targetThere -and $replacedThere) {
+            if ($j.Target -eq $Ctx.ActiveDir) { Assert-SbAppClosed $Ctx }
+            Move-SbFolder $j.Replaced $j.Target
+            if ($stagingThere) { Move-SbSkippedFolders $j.Staging $j.Target }
+            $result = "Restoring a backup of '$($j.Profile)' was interrupted and has been undone. '$($j.Profile)' is as it was before."
+        }
+        elseif ($targetThere -and $stagingThere) {
+            Move-SbSkippedFolders $j.Staging $j.Target
+            $result = "Restoring a backup of '$($j.Profile)' was interrupted before it started. '$($j.Profile)' is as it was before."
+        }
+        elseif ($targetThere) {
+            Set-SbMarker $j.Target $j.Profile
+            $result = "The backup of '$($j.Profile)' had been restored."
+        }
+        else {
+            Write-SbLog $Ctx "Interrupted restore of '$($j.Profile)' left an unexpected state. Nothing changed."
+            throw ("Restoring a backup of '$($j.Profile)' was interrupted and SwitchBambu cannot tell how far it got, so it has not changed anything. " +
+                "Please check '$($j.Target)' and the folder '$($Ctx.RestoreDir)'. When they look right, delete '$($Ctx.RestoreJournal)'.")
+        }
+        Remove-Item -LiteralPath $Ctx.RestoreJournal -Force
+        Write-SbLog $Ctx "Repair: $result"
+    }
+    # Leftovers: unpacked copies are only copies of a zip that still exists.
+    # A replaced folder left behind is the profile's previous state, which
+    # was backed up first, so it goes to the Recycle Bin rather than away.
+    if (Test-Path -LiteralPath $Ctx.RestoreDir) {
+        foreach ($d in @(Get-ChildItem -LiteralPath $Ctx.RestoreDir -Directory)) {
+            try {
+                if ($d.Name -like 'unpacked-*') { Remove-Item -LiteralPath $d.FullName -Recurse -Force }
+                elseif ($d.Name -like 'replaced-*') { Remove-SbFolderSafely $d.FullName }
+            }
+            catch { Write-SbLog $Ctx "Could not tidy $($d.FullName). $($_.Exception.Message)" }
+        }
+    }
+    return $result
 }
 
 # ---------------------------------------------------------------------------
@@ -406,9 +821,7 @@ function Invoke-SbSwitch {
     #>
     param([Parameter(Mandatory)]$Ctx, [Parameter(Mandatory)][string]$To)
 
-    if (Test-Path -LiteralPath $Ctx.JournalFile) {
-        throw 'An earlier switch was interrupted. Restart SwitchBambu so it can finish or undo that first.'
-    }
+    Assert-SbNothingPending $Ctx
     Assert-SbAppClosed $Ctx
 
     $state = Get-SbState $Ctx
