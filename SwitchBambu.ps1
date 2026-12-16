@@ -182,7 +182,88 @@ function Invoke-SaveCurrent([string]$Heading = 'Name your current profile', [str
     catch { Show-Error $_.Exception.Message; return $false }
 }
 
-function Invoke-Switch([string]$To) {
+# ---------------------------------------------------------------------------
+# Switching, with a small progress window above the tray
+#
+# The folder swap takes well under a second; the backup of the profile that
+# was moved aside comes after it (see Invoke-SbSwitch in SwitchBambu.Core.ps1).
+# The window says when it is safe to open Bambu Studio, and the tray menu is
+# put on hold until the backup is finished, so nothing else touches that
+# profile meanwhile.
+# ---------------------------------------------------------------------------
+
+$script:Busy = $false          # $true while a switch (and its backup) is running
+$script:Switching = $null      # what the progress callback needs to know
+
+function Invoke-SwitchProgressStep([string]$Stage) {
+    # Called by Invoke-SbSwitch: 'swapped' once the new profile is active,
+    # 'backup' after each file of the backup.
+    $s = $script:Switching
+    if ($Stage -eq 'swapped') {
+        Update-Tray
+        if ($s.From -and $s.Progress) {
+            $s.Progress.ShowBusy("Switched to '$($s.To)'", "Saving a backup of '$($s.From)'. You can open $StudioName now.")
+        }
+        if ($s.StartStudio) { Start-Studio }
+    }
+    # Repaint the spinner now and then (not after every file, which would slow the backup).
+    if ($s.Progress -and [Environment]::TickCount - $s.LastPump -ge 40) {
+        $s.LastPump = [Environment]::TickCount
+        $s.Progress.Pump()
+    }
+}
+
+function Start-SwitchWithProgress([string]$To, [bool]$StartStudio, [string]$DoneText) {
+    # Runs one switch with Bambu Studio already closed. Returns $true if it switched.
+    $from = (Get-SbState $Ctx).ActiveName
+    $progress = $null
+    if ($SbThemed) {
+        $progress = New-Object SwitchBambuUI.SbProgress
+        $progress.add_ButtonClick({ param($window) $window.Dismiss(); Start-Studio })
+        $progress.ShowBusy("Switching to '$To'...", "This takes a moment. Please wait before opening $StudioName.")
+        $progress.Pump()
+    }
+    $script:Switching = @{ From = $from; To = $To; Progress = $progress; StartStudio = $StartStudio; LastPump = 0 }
+    $script:Busy = $true
+    try {
+        [System.Windows.Forms.Cursor]::Current = [System.Windows.Forms.Cursors]::WaitCursor
+        $result = Invoke-SbSwitch $Ctx $To -OnProgress ${function:Invoke-SwitchProgressStep}
+    }
+    catch {
+        if ($progress) { $progress.Dismiss() }
+        Update-Tray
+        Show-Error $_.Exception.Message
+        return $false
+    }
+    finally {
+        $script:Busy = $false
+        $script:Switching = $null
+        [System.Windows.Forms.Cursor]::Current = [System.Windows.Forms.Cursors]::Default
+    }
+    Update-Tray
+    if (-not $result) { if ($progress) { $progress.Dismiss() }; return $false }   # it was already active
+
+    if (-not $DoneText) { $DoneText = "Switched to '$To'." }
+    $problem = $null
+    if ($result.BackupError) {
+        $problem = "The backup of '$($result.From)' could not be made: $($result.BackupError) Its profile folder is safe as it was. Details are in the log."
+    }
+    if ($progress) {
+        $button = if (@(Get-SbAppProcesses $Ctx).Count -eq 0) { "Open $StudioName" } else { $null }
+        if ($problem) { $progress.AutoCloseMs = 0; $progress.ShowDone($DoneText.TrimEnd('.'), $problem, $button, $true) }
+        elseif ($result.Backup) { $progress.ShowDone($DoneText.TrimEnd('.'), "A backup of '$($result.From)' was saved.", $button, $false) }
+        else { $progress.ShowDone($DoneText.TrimEnd('.'), '', $button, $false) }
+    }
+    else {
+        Show-Balloon $DoneText
+        if ($problem) { Show-Info 'The backup could not be made' $problem }
+    }
+    return $true
+}
+
+function Invoke-Switch([string]$To, [switch]$StartStudio) {
+    # -StartStudio opens Bambu Studio as soon as the new profile is active.
+    if ($script:Busy) { Show-Balloon 'SwitchBambu is still finishing the last switch. Try again in a moment.'; return }
     Show-StudioUpdateNotice
     $state = Get-SbState $Ctx
     if ($state.ActiveExists -and -not $state.ActiveName) {
@@ -190,15 +271,7 @@ function Invoke-Switch([string]$To) {
     }
     $wasRunning = @(Get-SbAppProcesses $Ctx).Count -gt 0
     if (-not (Close-StudioPolitely "before switching to '$To'" 'Close & Switch')) { return }
-    try {
-        [System.Windows.Forms.Cursor]::Current = [System.Windows.Forms.Cursors]::WaitCursor
-        Invoke-SbSwitch $Ctx $To
-    }
-    catch { Show-Error $_.Exception.Message; Update-Tray; return }
-    finally { [System.Windows.Forms.Cursor]::Current = [System.Windows.Forms.Cursors]::Default }
-    Update-Tray
-    Show-Balloon "Switched to '$To'."
-    if ($wasRunning) { Start-Studio }
+    Start-SwitchWithProgress $To ($wasRunning -or $StartStudio) | Out-Null
 }
 
 function Invoke-NewProfile {
@@ -213,9 +286,7 @@ function Invoke-NewProfile {
     catch { Show-Error $_.Exception.Message; return }
     if (Confirm-SbAction -Icon info -Heading "Switch to '$name' now?" -Yes 'Switch now' -No 'Not now' `
             -Text "$StudioName will start logged out. Log in with the other account, and from then on SwitchBambu remembers it.") {
-        Invoke-Switch $name
-        $nowActive = (Get-SbState $Ctx).ActiveName
-        if ($nowActive -ieq $name -and @(Get-SbAppProcesses $Ctx).Count -eq 0) { Start-Studio }
+        Invoke-Switch $name -StartStudio
     }
 }
 
@@ -303,7 +374,7 @@ function Show-StudioUpdateNotice {
     try { $u = Test-SbAppUpdated $Ctx } catch { return }
     if (-not $u) { return }
     Show-Info "$StudioName was updated" ("$StudioName changed from version $($u.Old) to $($u.New). SwitchBambu was tested with $SbTestedStudioVersion. " +
-        "Switching will most likely keep working, and a backup is made before every switch. " +
+        "Switching will most likely keep working, and every switch also makes a backup. " +
         "If something looks wrong after a switch, see Troubleshooting in the SwitchBambu README.")
 }
 
@@ -316,8 +387,32 @@ function Switch-ToDefaultAtSignIn {
         Write-SbLog $Ctx "At sign-in: $StudioName was already open, so stayed on '$($state.ActiveName)' instead of the default '$default'."
         return
     }
-    try { Invoke-SbSwitch $Ctx $default; Update-Tray; Show-Balloon "Switched to your default profile, '$default'." }
-    catch { Show-Error $_.Exception.Message; Update-Tray }
+    Start-SwitchWithProgress $default $false "Switched to your default profile, '$default'." | Out-Null
+}
+
+# Where new versions are published. Opened in your own web browser;
+# SwitchBambu itself never connects to the internet.
+$ProjectPage = 'https://github.com/AtaiDaniel/SwitchBambu'
+
+function Show-UpdateInfo {
+    # SwitchBambu cannot look for updates itself (it has no network code), so this
+    # shows the installed version and opens the project page in your browser.
+    $changelog = Join-Path $PSScriptRoot 'CHANGELOG.md'
+    $released = ''
+    if (Test-Path -LiteralPath $changelog) {
+        $m = Select-String -LiteralPath $changelog -Pattern ("^## " + [regex]::Escape($SbVersion) + " \((\d{4}-\d{2}-\d{2})\)") | Select-Object -First 1
+        if ($m) {
+            $date = [datetime]::ParseExact($m.Matches[0].Groups[1].Value, 'yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture)
+            $released = "It was released on $($date.ToString('d MMMM yyyy', [Globalization.CultureInfo]::InvariantCulture)). "
+        }
+    }
+    $r = Show-SbDialog -Icon info -Heading "You have SwitchBambu $SbVersion" -Primary 'Open the SwitchBambu page' -Secondary "What's new" `
+        -Text ("$($released)SwitchBambu never connects to the internet, so it can't check for updates by itself. " +
+            "The SwitchBambu page on GitHub lists the newest version at the top of its Changelog.") `
+        -Note ("To update, download it the same way as before (the green Code button, then Download ZIP), extract it and run install.cmd. " +
+            "Your profiles, backups and settings are kept.")
+    if ($r.Choice -eq 'primary') { Start-Process $ProjectPage }
+    elseif ($r.Choice -eq 'secondary' -and (Test-Path -LiteralPath $changelog)) { Start-Process notepad.exe -ArgumentList "`"$changelog`"" }
 }
 
 function Set-StartWithWindows([bool]$Enabled) {
@@ -343,7 +438,7 @@ $Glyph = @{
     Add = [char]0xE710; Person = [char]0xE77B; Play = [char]0xE768; Folder = [char]0xE8B7; Save = [char]0xE74E
     FolderOpen = [char]0xE838; Document = [char]0xE8A5; Power = [char]0xE7E8; Close = [char]0xE8BB; More = [char]0xE712
     People = [char]0xE716; Rename = [char]0xE70F; Delete = [char]0xE74D; Star = [char]0xE734; StarFilled = [char]0xE735
-    Palette = [char]0xE790; History = [char]0xE81C
+    Palette = [char]0xE790; History = [char]0xE81C; Update = [char]0xE895
 }
 
 function Add-MenuItem($Items, [string]$Text, [scriptblock]$OnClick, [string]$Icon = '', [bool]$Checked = $false) {
@@ -380,7 +475,15 @@ function Add-ProfileItem($Menu, [string]$Name, [bool]$IsActive, [bool]$Compact =
     [void]$Menu.Items.Add($item)
 }
 
+function Add-BusyNotice($Menu) {
+    # While a switch is finishing, the menus show only this line, so nothing
+    # else (rename, delete, restore, another switch) touches the profiles.
+    $Menu.Items.Clear()
+    (Add-MenuItem $Menu.Items 'Finishing a switch, one moment...' $null '').Enabled = $false
+}
+
 function Build-Menu($Menu) {
+    if ($script:Busy) { Add-BusyNotice $Menu; return }
     $Menu.Items.Clear()
     $state = Get-SbState $Ctx
 
@@ -419,6 +522,7 @@ function Build-Menu($Menu) {
     Add-MenuItem $more.DropDownItems 'View log' {
         if (Test-Path -LiteralPath $Ctx.LogFile) { Start-Process notepad.exe -ArgumentList "`"$($Ctx.LogFile)`"" } else { Show-Info 'The log is empty so far' }
     } $Glyph.Document | Out-Null
+    Add-MenuItem $more.DropDownItems 'Check for updates...' { Show-UpdateInfo } $Glyph.Update | Out-Null
     [void]$more.DropDownItems.Add((New-Object System.Windows.Forms.ToolStripSeparator))
     $startup = Test-Path -LiteralPath (Get-SbStartupShortcutPath)
     Add-MenuItem $more.DropDownItems 'Start SwitchBambu with Windows' { Set-StartWithWindows (-not (Test-Path -LiteralPath (Get-SbStartupShortcutPath))) } $Glyph.Power $startup | Out-Null
@@ -484,6 +588,7 @@ function Add-ManageMenu($Items, $State, [string]$Default) {
 
 # The left-click menu: only the profiles, one slim line each, for quick switching.
 function Build-QuickMenu($Menu) {
+    if ($script:Busy) { Add-BusyNotice $Menu; return }
     $Menu.Items.Clear()
     $state = Get-SbState $Ctx
     foreach ($name in $state.All) { Add-ProfileItem $Menu $name ($name -ieq $state.ActiveName) $true }

@@ -20,17 +20,24 @@
     profile is active.
 
     To switch from "Home" to "Work", with Bambu Studio closed, it:
-      1. makes a backup zip of the active folder (settings and login only),
-      2. writes a "switch in progress" note,
-      3. renames %APPDATA%\BambuStudio  ->  ...\Profiles\BambuStudio\Home
-      4. renames ...\Profiles\BambuStudio\Work  ->  %APPDATA%\BambuStudio
-      5. deletes the "switch in progress" note.
+      1. writes a "switch in progress" note,
+      2. renames %APPDATA%\BambuStudio  ->  ...\Profiles\BambuStudio\Home
+      3. renames ...\Profiles\BambuStudio\Work  ->  %APPDATA%\BambuStudio
+      4. deletes the "switch in progress" note,
+      5. makes a backup zip of Home (settings and login only), now parked.
 
     Renaming a folder on the same drive is a single, all-or-nothing operation
-    in Windows: nothing is copied and nothing is deleted. If step 4 fails,
-    step 3 is undone. If the computer loses power between steps, the note
-    from step 2 lets SwitchBambu finish or undo the switch the next time it
+    in Windows: nothing is copied, changed or deleted. If step 3 fails,
+    step 2 is undone. If the computer loses power between steps, the note
+    from step 1 lets SwitchBambu finish or undo the switch the next time it
     starts (see Repair-SbInterruptedSwitch).
+
+    The backup comes last on purpose. Steps 1 to 4 take well under a second,
+    so opening Bambu Studio by accident during a switch is very unlikely to
+    get in the way. Zipping can take longer, but Bambu Studio never uses a
+    parked profile, so it can be opened while the backup is made. The zip
+    holds exactly what the folder held before the switch, because renaming
+    does not change any file.
 
     SwitchBambu deletes a profile only when you choose "Delete" for it under
     Manage profiles, and then it sends it to the Windows Recycle Bin, so it
@@ -572,8 +579,10 @@ function Backup-SbFolder {
         Zips one profile folder (active or parked) into the backups folder as
         "<Name> <date and time>.zip". Used by Backup-SbActive and before a
         backup is restored. Returns the path of the new zip.
+        $OnFile, if given, is called after each file is added (the tray icon
+        uses it to keep its progress window moving).
     #>
-    param([Parameter(Mandatory)]$Ctx, [Parameter(Mandatory)][string]$Dir, [Parameter(Mandatory)][string]$Name)
+    param([Parameter(Mandatory)]$Ctx, [Parameter(Mandatory)][string]$Dir, [Parameter(Mandatory)][string]$Name, [scriptblock]$OnFile)
     Initialize-SbFolders $Ctx
     Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
 
@@ -602,6 +611,7 @@ function Backup-SbFolder {
                 $entryName = $relative -replace '\\', '/'
                 [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
                     $zip, $file.FullName, $entryName, [System.IO.Compression.CompressionLevel]::Optimal) | Out-Null
+                if ($OnFile) { & $OnFile }
             }
         } finally { $zip.Dispose() }
     } catch {
@@ -814,18 +824,55 @@ function Move-SbFolder {
     [System.IO.Directory]::Move($From, $To)
 }
 
+function Move-SbFolderWithRetry {
+    <#
+        Like Move-SbFolder, but if Windows says a file is in use, tries again
+        for a few seconds first. An antivirus or backup program often opens a
+        file for a moment, and that should not stop a switch.
+        Throws a clear message if Bambu Studio was opened in the meantime.
+    #>
+    param([Parameter(Mandatory)]$Ctx, [Parameter(Mandatory)][string]$From, [Parameter(Mandatory)][string]$To,
+        [int]$Tries = 6, [int]$WaitMs = 500)
+    for ($i = 1; ; $i++) {
+        try { Move-SbFolder $From $To; return }
+        catch {
+            if (@(Get-SbAppProcesses $Ctx).Count -gt 0) {
+                throw "$($Ctx.App.DisplayName) was opened during the switch. $($_.Exception.Message)"
+            }
+            if ($i -ge $Tries) { throw }
+            Start-Sleep -Milliseconds $WaitMs
+        }
+    }
+}
+
 function Invoke-SbSwitch {
     <#
         Switches the active profile to $To. Bambu Studio must be closed.
-        Throws an error (and leaves everything as it was) if anything is off.
+        Throws an error (and leaves everything as it was) if the switch
+        cannot be made.
+
+        The folder swap comes first and takes well under a second, so there
+        is almost no time in which opening Bambu Studio could get in the way.
+        The profile that was moved aside is then backed up. Bambu Studio
+        never uses a moved-aside profile, so it is safe to open it while that
+        backup is being made. A failed backup does not undo the switch: the
+        profile is safe in its folder, and the result says what went wrong.
+
+        $OnProgress, if given, is called with 'swapped' once the new profile
+        is active, and with 'backup' every few files while backing up (the
+        tray icon uses this to update its progress window).
+
+        Returns an object with From, To, Backup (the zip's path, or $null)
+        and BackupError (why the backup failed, or $null); $null if $To was
+        already active.
     #>
-    param([Parameter(Mandatory)]$Ctx, [Parameter(Mandatory)][string]$To)
+    param([Parameter(Mandatory)]$Ctx, [Parameter(Mandatory)][string]$To, [scriptblock]$OnProgress)
 
     Assert-SbNothingPending $Ctx
     Assert-SbAppClosed $Ctx
 
     $state = Get-SbState $Ctx
-    if ($state.ActiveName -and $state.ActiveName -ieq $To) { return }   # already active
+    if ($state.ActiveName -and $state.ActiveName -ieq $To) { return $null }   # already active
 
     $target = Join-Path $Ctx.ProfilesDir $To
     if (-not (Test-Path -LiteralPath $target)) { throw "There is no profile called '$To'." }
@@ -841,26 +888,26 @@ function Invoke-SbSwitch {
         if (Test-Path -LiteralPath $parkAt) {
             throw "Cannot park '$from': the folder '$parkAt' already exists. Nothing was changed."
         }
-        # Step 1: backup. If this fails, we stop before touching anything.
-        Backup-SbActive $Ctx | Out-Null
     }
 
-    # Step 2: note that a switch is in progress.
+    # Step 1: note that a switch is in progress.
     Write-SbJournal $Ctx $from $To
     Write-SbLog $Ctx "Switching from '$from' to '$To'."
 
-    # Step 3: park the active profile.
+    # Step 2: park the active profile. Checked once more just before, in case
+    # Bambu Studio was opened since the checks above.
     if ($from) {
-        try { Move-SbFolder $Ctx.ActiveDir $parkAt }
+        try { Assert-SbAppClosed $Ctx; Move-SbFolderWithRetry $Ctx $Ctx.ActiveDir $parkAt }
         catch {
             Remove-Item -LiteralPath $Ctx.JournalFile -Force
             Write-SbLog $Ctx "Switch cancelled: could not move '$from' aside. $($_.Exception.Message)"
-            throw "Could not move the current profile aside (is a file in it open?). Nothing was changed. $($_.Exception.Message)"
+            throw ("Could not move the current profile aside, because a file in it is open in another program. " +
+                "Nothing was changed. Close $($Ctx.App.DisplayName) and anything else that may use its folder, then try again. $($_.Exception.Message)")
         }
     }
 
-    # Step 4: bring the target profile in. Undo step 3 if this fails.
-    try { Move-SbFolder $target $Ctx.ActiveDir }
+    # Step 3: bring the target profile in. Undo step 2 if this fails.
+    try { Move-SbFolderWithRetry $Ctx $target $Ctx.ActiveDir }
     catch {
         $err = $_.Exception.Message
         if ($from) { Move-SbFolder $parkAt $Ctx.ActiveDir }
@@ -869,10 +916,24 @@ function Invoke-SbSwitch {
         throw "Could not activate '$To', so the switch was undone. '$from' is still active. $err"
     }
 
-    # Step 5: done.
+    # Step 4: the switch is done.
     Set-SbMarker $Ctx.ActiveDir $To     # keep the marker in step with the folder name
     Remove-Item -LiteralPath $Ctx.JournalFile -Force
     Write-SbLog $Ctx "Switched to '$To'."
+    $result = [pscustomobject]@{ From = $from; To = $To; Backup = $null; BackupError = $null }
+    if ($OnProgress) { & $OnProgress 'swapped' }
+
+    # Step 5: back up the profile that was moved aside. Nothing uses it now.
+    if ($from) {
+        $onFile = $null
+        if ($OnProgress) { $onFile = { & $OnProgress 'backup' }.GetNewClosure() }
+        try { $result.Backup = Backup-SbFolder $Ctx $parkAt $from -OnFile $onFile }
+        catch {
+            $result.BackupError = $_.Exception.Message
+            Write-SbLog $Ctx "Switched to '$To', but the backup of '$from' failed: $($result.BackupError)"
+        }
+    }
+    return $result
 }
 
 function Repair-SbInterruptedSwitch {

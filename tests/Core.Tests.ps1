@@ -65,8 +65,9 @@ try {
     Check 'name of active profile refused' (Throws { New-SbEmptyProfile $ctx 'Home' })
 
     Write-Host 'Switch Home -> Work'
-    Invoke-SbSwitch $ctx 'Work'
+    $r = Invoke-SbSwitch $ctx 'Work'
     Check 'Work is active' ((Get-SbState $ctx).ActiveName -eq 'Work')
+    Check 'result names the backup' ($r.From -eq 'Home' -and $r.To -eq 'Work' -and (Test-Path $r.Backup) -and -not $r.BackupError)
     Check 'Home is parked with its login' ((Get-Content (Join-Path $ctx.ProfilesDir 'Home\BambuNetworkEngine.conf')) -eq 'token-for-home')
     Check 'no switch left pending' (-not (Get-SbState $ctx).SwitchPending)
     $zips = @(Get-ChildItem $ctx.BackupsDir -Filter 'Home *.zip')
@@ -83,13 +84,72 @@ try {
     New-FakeStudioFolder $ctx.ActiveDir 'work'
 
     Write-Host 'Switch back and forth'
-    Invoke-SbSwitch $ctx 'Home'
+    Invoke-SbSwitch $ctx 'Home' | Out-Null
     Check 'Home login is back' ((ActiveToken) -eq 'token-for-home')
-    Invoke-SbSwitch $ctx 'Work'
+    Invoke-SbSwitch $ctx 'Work' | Out-Null
     Check 'Work login is back' ((ActiveToken) -eq 'token-for-work')
-    Invoke-SbSwitch $ctx 'Work'
-    Check 'switching to the active profile does nothing' ((ActiveToken) -eq 'token-for-work')
+    Check 'switching to the active profile does nothing' ($null -eq (Invoke-SbSwitch $ctx 'Work') -and (ActiveToken) -eq 'token-for-work')
     Check 'unknown profile refused' (Throws { Invoke-SbSwitch $ctx 'Nope' })
+
+    Write-Host 'The backup comes after the swap'
+    # Work is active, Home is parked.
+    $before = @(Get-SbProfileBackups $ctx 'Work').Count
+    $script:stages = @(); $script:zipsAtSwap = -1
+    $r = Invoke-SbSwitch $ctx 'Home' -OnProgress {
+        param($stage)
+        if ($stage -eq 'swapped') { $script:zipsAtSwap = @(Get-SbProfileBackups $ctx 'Work').Count }
+        $script:stages += $stage
+    }
+    Check 'the new profile was active first' ($script:stages[0] -eq 'swapped' -and $script:zipsAtSwap -eq $before)
+    Check 'backup progress reported after that' ($script:stages.Count -gt 1 -and @($script:stages | Select-Object -Skip 1) -notcontains 'swapped')
+    Check 'then Work was backed up' (@(Get-SbProfileBackups $ctx 'Work').Count -eq $before + 1 -and (Test-Path $r.Backup))
+
+    Write-Host 'A failed backup does not undo the switch'
+    $realBackup = ${function:Backup-SbFolder}
+    ${function:Backup-SbFolder} = { throw 'disk full (test)' }
+    try { $r = Invoke-SbSwitch $ctx 'Work' } finally { ${function:Backup-SbFolder} = $realBackup }
+    Check 'switched anyway' ((ActiveToken) -eq 'token-for-work' -and -not (Get-SbState $ctx).SwitchPending)
+    Check 'the failure is reported' ($null -eq $r.Backup -and $r.BackupError -match 'disk full')
+    Check 'and logged' ((Get-Content $ctx.LogFile -Raw) -match "backup of 'Home' failed")
+
+    if ([Environment]::OSVersion.Platform -eq 'Win32NT') {
+        Write-Host 'A file in use (Windows only)'
+        # Another program holds a file in the active folder open, as an
+        # antivirus or a running Bambu Studio would. Windows then refuses to
+        # rename the folder.
+        function Lock-File([string]$Path, [int]$Ms) {
+            $exe = (Get-Process -Id $PID).Path
+            $p = Start-Process $exe -PassThru -WindowStyle Hidden -ArgumentList '-NoProfile', '-Command',
+                "`$f = [IO.File]::Open('$Path', 'Open', 'Read', 'None'); Start-Sleep -Milliseconds $Ms; `$f.Close()"
+            # Wait until the file really is locked.
+            for ($i = 0; $i -lt 200; $i++) {
+                try { ([IO.File]::Open($Path, 'Open', 'Read', 'None')).Close(); Start-Sleep -Milliseconds 50 } catch { break }
+            }
+            return $p
+        }
+        $conf = Join-Path $ctx.ActiveDir 'BambuStudio.conf'
+
+        $locker = Lock-File $conf 1200
+        Invoke-SbSwitch $ctx 'Home' | Out-Null
+        Check 'a short lock is waited out' ((ActiveToken) -eq 'token-for-home')
+        $locker.WaitForExit()
+
+        $locker = Lock-File $conf 15000
+        $err = $null
+        try { Invoke-SbSwitch $ctx 'Work' | Out-Null } catch { $err = $_.Exception.Message }
+        Check 'a long lock stops the switch' ($err -match 'Nothing was changed')
+        Check 'nothing changed' ((ActiveToken) -eq 'token-for-home' -and -not (Get-SbState $ctx).SwitchPending -and (Get-SbState $ctx).Parked -contains 'Work')
+
+        $realProcesses = ${function:Get-SbAppProcesses}
+        ${function:Get-SbAppProcesses} = { @('pretend Bambu Studio') }
+        $err = $null
+        try { Move-SbFolderWithRetry $ctx $ctx.ActiveDir (Join-Path $root 'aside') } catch { $err = $_.Exception.Message }
+        finally { ${function:Get-SbAppProcesses} = $realProcesses }
+        Check 'says when Studio was opened during the switch' ($err -match 'was opened during the switch')
+        Stop-Process -Id $locker.Id -ErrorAction SilentlyContinue; $locker.WaitForExit()
+
+        Invoke-SbSwitch $ctx 'Work' | Out-Null   # back to Work, as the checks below expect
+    }
 
     Write-Host 'Never overwrite'
     New-Item -ItemType Directory -Path (Join-Path $ctx.ProfilesDir 'Lab') | Out-Null
@@ -107,21 +167,21 @@ try {
     Set-SbMarker $ctx.ActiveDir 'Work'
 
     Write-Host 'Repair after an interruption'
-    # Interrupted after step 3: active folder parked, target not moved in.
+    # Interrupted after step 2: active folder parked, target not moved in.
     Write-SbJournal $ctx 'Work' 'Home'
     Move-SbFolder $ctx.ActiveDir (Join-Path $ctx.ProfilesDir 'Work')
     Check 'new switch refused while pending' (Throws { Invoke-SbSwitch $ctx 'Home' })
     $msg = Repair-SbInterruptedSwitch $ctx
     Check "undone: $msg" ((ActiveToken) -eq 'token-for-work' -and -not (Get-SbState $ctx).SwitchPending)
 
-    # Interrupted after step 4: finished but note not removed.
+    # Interrupted after step 3: finished but note not removed.
     Write-SbJournal $ctx 'Work' 'Home'
     Move-SbFolder $ctx.ActiveDir (Join-Path $ctx.ProfilesDir 'Work')
     Move-SbFolder (Join-Path $ctx.ProfilesDir 'Home') $ctx.ActiveDir
     $msg = Repair-SbInterruptedSwitch $ctx
     Check "finished: $msg" ((ActiveToken) -eq 'token-for-home' -and -not (Get-SbState $ctx).SwitchPending)
 
-    # Interrupted before step 3.
+    # Interrupted before step 2.
     Write-SbJournal $ctx 'Home' 'Work'
     $msg = Repair-SbInterruptedSwitch $ctx
     Check "not started: $msg" ((ActiveToken) -eq 'token-for-home')
@@ -152,7 +212,7 @@ try {
     Write-Host 'Rename'
     # Home is active; Work and Lab are parked. Work has a backup.
     Backup-SbActive $ctx | Out-Null
-    Invoke-SbSwitch $ctx 'Work'; Invoke-SbSwitch $ctx 'Home'
+    Invoke-SbSwitch $ctx 'Work' | Out-Null; Invoke-SbSwitch $ctx 'Home' | Out-Null
     Set-SbDefaultProfile $ctx 'Work'
     $workBackups = @(Get-SbProfileBackups $ctx 'Work').Count
     Rename-SbProfile $ctx 'Work' 'Office'
@@ -168,9 +228,9 @@ try {
     Check 'active profile renamed in place' ((Get-SbState $ctx).ActiveName -ceq 'House' -and (ActiveToken) -eq 'token-for-home')
     Check 'rename onto another profile refused' (Throws { Rename-SbProfile $ctx 'House' 'lab' })
     Check 'bad new name refused' (Throws { Rename-SbProfile $ctx 'House' 'a\b' })
-    Invoke-SbSwitch $ctx 'OFFICE'
+    Invoke-SbSwitch $ctx 'OFFICE' | Out-Null
     Check 'renamed profile switches in' ((ActiveToken) -eq 'token-for-work')
-    Invoke-SbSwitch $ctx 'House'
+    Invoke-SbSwitch $ctx 'House' | Out-Null
 
     Write-Host 'Restore a backup'
     # House is active with the home login; OFFICE and Lab are parked.

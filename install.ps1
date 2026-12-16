@@ -9,7 +9,12 @@
       4. Starts SwitchBambu.
 
     It needs no administrator rights, downloads nothing, and does not touch
-    your Bambu Studio files. Run it by double-clicking install.cmd, which
+    your Bambu Studio files.
+
+    Run it again from a newer download to update: it closes the running
+    SwitchBambu, replaces the program files and starts the new version.
+    Your profiles, backups and settings live elsewhere (in %APPDATA%) and
+    are not touched. Run it by double-clicking install.cmd, which
     opens the installer window.
 
     For scripted installs, run it with -Unattended (no windows) and add
@@ -33,14 +38,36 @@ $files = @('SwitchBambu.ps1', 'SwitchBambu.Core.ps1', 'SwitchBambu.UI.ps1', 'Swi
     'uninstall.ps1', 'README.md', 'LICENSE', 'CHANGELOG.md')
 $title = 'SwitchBambu Setup'
 
-# Ask first. Nothing is changed until Install is clicked.
+# Is SwitchBambu already installed? Then this is an update (or a reinstall).
+# The installed version is read from the installed copy of SwitchBambu.Core.ps1.
+$installedVersion = $null
+$installedCore = Join-Path $installDir 'SwitchBambu.Core.ps1'
+if (Test-Path -LiteralPath $installedCore) {
+    $m = Select-String -LiteralPath $installedCore -Pattern "^\`$SbVersion\s*=\s*'([^']+)'" | Select-Object -First 1
+    $installedVersion = if ($m) { $m.Matches[0].Groups[1].Value } else { 'an older version' }
+}
+$verb = 'Install'
+$versionText = "Version $SbVersion"
+$keepNote = ''
+if ($installedVersion) {
+    $order = 0   # < 0: this one is newer; > 0: the installed one is newer
+    try { $order = ([version]$installedVersion).CompareTo([version]$SbVersion) } catch { $order = -1 }
+    if ($order -lt 0) { $verb = 'Update'; $versionText = "From version $installedVersion to $SbVersion" }
+    elseif ($order -eq 0) { $verb = 'Reinstall'; $versionText = "Version $SbVersion is already installed" }
+    else { $verb = 'Install older version'; $versionText = "Version $installedVersion is installed; this is the older $SbVersion" }
+    $keepNote = "Your profiles, backups and settings are kept.`n"
+}
+
+# Ask first. Nothing is changed until Install (or Update) is clicked.
+# When updating, the "Start with Windows" box starts out as it is now.
 $autoStart = [bool]$StartWithWindows
 if (-not $Unattended) {
-    $choice = Show-SbDialog -Title $title -Hero -WideButtons -Heading 'Install SwitchBambu' `
-        -Text "Version $SbVersion $([char]0x00B7) Switch Bambu Studio between your Bambu accounts" `
-        -Note ("Installs to $installDir.`nNo administrator rights needed, and nothing is downloaded.`n`n" +
+    $autoDefault = if ($installedVersion) { Test-Path -LiteralPath (Get-SbStartupShortcutPath) } else { $true }
+    $choice = Show-SbDialog -Title $title -Hero -WideButtons -Heading "$verb SwitchBambu" `
+        -Text "$versionText $([char]0x00B7) Switch Bambu Studio between your Bambu accounts" `
+        -Note ("Installs to $installDir.`n$($keepNote)No administrator rights needed, and nothing is downloaded.`n`n" +
             'Unofficial community tool, not affiliated with Bambu Lab. Use at your own risk.') `
-        -Options @('Start SwitchBambu with Windows') -OptionValues @($true) -Primary 'Install' -Secondary 'Cancel'
+        -Options @('Start SwitchBambu with Windows') -OptionValues @($autoDefault) -Primary $(if ($verb -eq 'Install older version') { 'Install' } else { $verb }) -Secondary 'Cancel'
     if ($choice.Choice -ne 'primary') { exit }
     $autoStart = [bool]$choice.Options[0]
 }
@@ -91,9 +118,10 @@ catch {
     exit 1
 }
 
-if ($Unattended) { Write-Host "SwitchBambu $SbVersion installed to $installDir." }
+$done = if ($verb -eq 'Update') { 'updated' } else { 'installed' }
+if ($Unattended) { Write-Host "SwitchBambu $SbVersion $done in $installDir." }
 else {
-    Show-SbDialog -Title $title -Hero -WideButtons -Heading 'SwitchBambu is installed' `
+    Show-SbDialog -Title $title -Hero -WideButtons -Heading "SwitchBambu $SbVersion is $done" `
         -Text 'Look for the SB icon in the taskbar tray, next to the clock. If you do not see it, click the small ^ arrow.' `
         -Primary 'Finish' | Out-Null
 }

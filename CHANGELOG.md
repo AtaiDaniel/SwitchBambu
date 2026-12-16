@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+- **A progress window while switching.** A small window above the tray shows a spinner while SwitchBambu
+  switches, says when it's safe to open Bambu Studio, and ends with an **Open Bambu Studio** button. The tray menu
+  waits until the switch is finished.
+- **Switching is quicker to finish.** The folders are swapped first (well under a second), and the profile you
+  switched away from is backed up afterwards, while Bambu Studio can already be open. Before, the backup came
+  first, and opening Bambu Studio during it made the switch fail.
+- If a file in the profile is briefly in use (for example by an antivirus), SwitchBambu now waits a few seconds and
+  tries again. If Bambu Studio is opened during a switch, the error says so.
+- If the backup after a switch fails, the switch stays done and SwitchBambu says what went wrong.
+- **Check for updates...** under More options shows the installed version and opens the SwitchBambu page in your
+  browser. SwitchBambu itself still never connects to the internet.
+- The installer recognises an installed copy and offers **Update** (from your version to the new one), with
+  "Start with Windows" kept as it was. README has a new **Updating** section.
+
 ## 1.1.0 (2026-12-14)
 
 - **Manage profiles** in the tray menu, with these commands for each profile:

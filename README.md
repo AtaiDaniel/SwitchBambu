@@ -21,6 +21,7 @@ SwitchBambu keeps a separate copy of Bambu Studio's settings for each account (w
 - [Install](#install)
 - [First-time setup](#first-time-setup)
 - [Everyday use](#everyday-use)
+- [Updating](#updating)
 - [Uninstall](#uninstall)
 - [Troubleshooting and FAQ](#troubleshooting-and-faq)
 - [For the curious: how it works](#for-the-curious-how-it-works)
@@ -32,8 +33,8 @@ SwitchBambu keeps a separate copy of Bambu Studio's settings for each account (w
 Your Bambu Studio folder holds your login, so you should know exactly what touches it. Here's what SwitchBambu does:
 
 - **It only renames folders on your own computer.** Switching profiles means renaming one folder out of the way and renaming another one into its place. Nothing is copied over anything, and a profile is only deleted when you choose **Delete** for it. Even then it goes to the Recycle Bin, so you can restore it.
-- **It makes no network connections at all.** There is no update check, no tracking and no telemetry. It never reads or sends your password or login token.
-- **It backs up before every switch.** Before each switch, it zips your settings and login into a backup folder. It keeps the 10 newest backups for each profile.
+- **It makes no network connections at all.** There is no automatic update check, no tracking and no telemetry. (**Check for updates** only opens the SwitchBambu page in your own browser.) It never reads or sends your password or login token.
+- **It makes a backup with every switch.** Each time you switch, it zips the profile you switched away from (settings and login) into a backup folder, right after moving it aside. It keeps the 10 newest backups for each profile.
 - **It won't touch files Bambu Studio is using.** If Bambu Studio is open, SwitchBambu asks before closing it. It closes it the normal way, so Studio can ask you to save your work. It never force-closes Studio.
 - **It recovers from interruptions.** If your PC shuts off in the middle of a switch, SwitchBambu finishes or undoes that switch the next time it starts.
 - **Every action is written to a log**, which you can open from the tray menu.
@@ -50,7 +51,7 @@ Your Bambu Studio folder holds your login, so you should know exactly what touch
 
 **Read it yourself.** SwitchBambu is a set of plain-text files, with no `.exe` and nothing hidden. You can open any of them in Notepad:
 
-- [`SwitchBambu.Core.ps1`](SwitchBambu.Core.ps1) does all the file work. It's about 500 lines, and much of that is comments. Start here.
+- [`SwitchBambu.Core.ps1`](SwitchBambu.Core.ps1) does all the file work. It's about 1,000 lines, and much of that is comments and explanations. Start here.
 - [`SwitchBambu.ps1`](SwitchBambu.ps1) is the tray icon and its menu.
 - [`install.ps1`](install.ps1) and [`uninstall.ps1`](uninstall.ps1) are the installer and uninstaller.
 - [`SwitchBambu.UI.ps1`](SwitchBambu.UI.ps1) and [`SwitchBambu.Theme.cs`](SwitchBambu.Theme.cs) only draw the dark windows and menu. They don't touch any files. The `.cs` file is C# source code, because Windows can only draw custom buttons and menus that way. Windows' built-in compiler turns it into code in memory each time SwitchBambu starts, so no program file is shipped or downloaded. If that ever fails, SwitchBambu uses plain Windows dialogs instead and keeps working.
@@ -136,6 +137,8 @@ You can add as many profiles as you like.
 
 **To switch quickly, left-click the tray icon.** A small list of your profiles opens, with the active one marked in green. Click another profile to switch to it.
 
+While it switches, a small window above the tray shows its progress. The switch itself takes about a second; the window says when you can open Bambu Studio, and SwitchBambu finishes the backup in the background. When it's done, the window shows **Open Bambu Studio** and then disappears by itself.
+
 **For everything else, right-click the tray icon** to see this menu:
 
 <img src="docs/images/tray-menu.png" alt="The SwitchBambu tray menu" width="350">
@@ -151,6 +154,7 @@ You can add as many profiles as you like.
 | &nbsp;&nbsp;**Open backups folder** | Shows your backup zips. |
 | &nbsp;&nbsp;**Open profiles folder** | Shows where your other profiles are kept. |
 | &nbsp;&nbsp;**View log** | Opens the list of everything SwitchBambu has done. |
+| &nbsp;&nbsp;**Check for updates...** | Shows which version you have and opens the SwitchBambu page in your browser. See [Updating](#updating). |
 | &nbsp;&nbsp;**Start SwitchBambu with Windows** | Turns automatic start on or off. A tick means it's on. |
 | **Quit SwitchBambu** | Closes the tray icon. Bambu Studio keeps working with whichever profile is active. |
 
@@ -163,6 +167,18 @@ You can add as many profiles as you like.
 - **Delete...** removes a profile, including its Bambu login, and optionally its backups. Everything goes to the Windows **Recycle Bin**, so you can restore it from there. You can't delete the active profile: switch to another one first.
 
 You can open Bambu Studio any way you like: the Start menu, a desktop shortcut, or double-clicking a `.3mf` file. It always uses the active profile.
+
+## Updating
+
+SwitchBambu never connects to the internet, so it can't check for updates by itself. To see whether there's a newer version, right-click the tray icon, choose **More options**, then **Check for updates...**. It shows the version you have, and **Open the SwitchBambu page** opens this page in your browser. The newest version is at the top of the [Changelog](CHANGELOG.md).
+
+To update:
+
+1. Download SwitchBambu again, the same way as the first time (the green **Code** button, then **Download ZIP**), then unblock and extract it. See [Install](#install), steps 1 to 3.
+2. Double-click **`install.cmd`**. The installer sees that SwitchBambu is already installed and shows **Update SwitchBambu**, from your version to the new one.
+3. Click **Update**. It closes the running SwitchBambu, replaces the program files and starts the new version.
+
+Your profiles, backups, colours and default profile are kept. They're stored in `%APPDATA%\SwitchBambu`, which the installer doesn't touch. Bambu Studio's files aren't touched either.
 
 ## Uninstall
 
@@ -180,6 +196,12 @@ Bambu Studio now works exactly like a normal single-account install, using the p
 
 **I switched, but Bambu Studio is still logged in to the old account.**
 Bambu Studio was probably still open during the switch. That can happen if it was started again right away, or if a second copy was running. Close Bambu Studio fully (check the tray for its icon too), then switch again from the SwitchBambu menu. If only the Home or MakerWorld pages show the old account, close Bambu Studio and delete the folder `%LOCALAPPDATA%\BambuStudio\WebView2Cache`. That folder is only a cache of those web pages, and Studio rebuilds it. If it keeps happening, check the log for errors (right-click the tray icon, **More options**, **View log**) and [open an issue](../../issues).
+
+**A switch failed with "a file in it is open in another program".**
+Windows won't rename a folder while a program has a file inside it open. SwitchBambu waits a few seconds and tries again, then stops without changing anything. Usually Bambu Studio was opened again during the switch, or another program (an antivirus, a backup or sync tool, or an Explorer window inside the folder) was using the folder. Close Bambu Studio, wait a moment, and switch again; restarting the PC also clears it. To see which program it is: press **Win+R**, type `resmon`, press Enter, open the **CPU** tab and type `BambuStudio` in the **Associated Handles** search box. Don't open Bambu Studio until the switch has worked; if it started with default settings in the meantime, use **Manage profiles**, the profile, **Restore a backup** to get them back.
+
+**I opened Bambu Studio while SwitchBambu was switching.**
+The switch itself takes about a second, so this rarely matters. If Studio was opened in that second, SwitchBambu stops and says so, and nothing is changed: close Studio and switch again. Once the progress window says you can open Bambu Studio, it's safe, even though the backup is still being made.
 
 **The new profile asks me to log in every time.**
 Make sure you finished logging in, then let Bambu Studio sync before closing it. SwitchBambu keeps whatever Bambu Studio saved when it closed.
@@ -212,7 +234,7 @@ No. You only need it running to switch profiles. Bambu Studio always uses whiche
 
 Bambu Studio keeps everything about your account in one folder: `%APPDATA%\BambuStudio`. That includes the login (`BambuNetworkEngine.conf`), settings (`BambuStudio.conf`), presets (`user\`) and the network plugin (`plugins\`).
 
-SwitchBambu keeps one such folder per account. When you switch, it renames the active folder into its profiles folder and renames the chosen profile into `%APPDATA%\BambuStudio`. A small `SwitchBambu-profile.txt` file inside each folder records its name.
+SwitchBambu keeps one such folder per account. When you switch, it renames the active folder into its profiles folder and renames the chosen profile into `%APPDATA%\BambuStudio`. A small `SwitchBambu-profile.txt` file inside each folder records its name. Renaming changes no files, so the swap takes well under a second. Afterwards, SwitchBambu zips the profile it just moved aside into the backups folder. Bambu Studio never uses that folder, so it can already be open while the backup is made.
 
 See [docs/HOW-IT-WORKS.md](docs/HOW-IT-WORKS.md) for what we checked in Bambu Studio's source code and why this switches the account.
 
@@ -232,7 +254,7 @@ powershell -ExecutionPolicy Bypass -File tests\Core.Tests.ps1
 - **Unofficial.** SwitchBambu is an independent community tool. It is not made, endorsed or supported by Bambu Lab, and it is not affiliated with Bambu Lab in any way.
 - **Use at your own risk.** SwitchBambu is provided "as is", without warranty of any kind, as the [MIT license](LICENSE) says. The authors are not responsible for lost settings, presets or logins, for problems with your Bambu account or printers, or for any other damage from using it.
 - **Bambu Studio may change.** SwitchBambu works by swapping Bambu Studio's settings folder. It was tested with Bambu Studio 02.09.02.65. A later update could change how that folder works. SwitchBambu is built to stop safely when something looks wrong, but it can't promise to keep working with every future version.
-- **Keep your own backup.** SwitchBambu makes backups before every switch, but before you first use it, it's a good idea to copy `%APPDATA%\BambuStudio` somewhere safe yourself.
+- **Keep your own backup.** SwitchBambu makes a backup with every switch, but before you first use it, it's a good idea to copy `%APPDATA%\BambuStudio` somewhere safe yourself.
 - **Don't ask Bambu Lab for help with it.** Bambu Lab support can't help with SwitchBambu. If something goes wrong, please [open an issue](../../issues) here instead.
 
 ## License

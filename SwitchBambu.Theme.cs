@@ -878,4 +878,213 @@ namespace SwitchBambuUI
             }
         }
     }
+
+    // -----------------------------------------------------------------------
+    // The small "Switching..." window above the tray. It appears without
+    // taking the focus, shows a spinner while SwitchBambu works and a tick
+    // (or "!") when it is done, and closes by itself a few seconds later.
+    // -----------------------------------------------------------------------
+    public class SbProgress : Form
+    {
+        public string Heading = "";
+        public string Body = "";
+        public int AutoCloseMs = 7000;     // after ShowDone; 0 keeps it open
+        public event EventHandler ButtonClick;
+
+        enum Mode { Busy, Done, Warning }
+        Mode mode = Mode.Busy;
+        readonly Timer tick = new Timer();
+        readonly SbButton button = new SbButton();
+        float angle;
+        int fadeStep;                      // > 0 while fading in, < 0 while fading out
+        int doneMs;                        // time shown since ShowDone
+        int finalTop;
+        Rectangle iconRect, textRect, closeRect;
+        bool closeHover;
+
+        const int WS_EX_TOPMOST = 0x8, WS_EX_TOOLWINDOW = 0x80, WS_EX_NOACTIVATE = 0x08000000;
+
+        public SbProgress()
+        {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
+                     ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+            AutoScaleMode = AutoScaleMode.None;
+            FormBorderStyle = FormBorderStyle.None;
+            StartPosition = FormStartPosition.Manual;
+            ShowInTaskbar = false;
+            TopMost = true;
+            BackColor = Theme.Surface;
+            ForeColor = Theme.Text;
+            Text = "SwitchBambu";
+            Opacity = 0;
+
+            button.Primary = true;
+            button.Font = Theme.Bold(13);
+            button.Visible = false;
+            button.Click += delegate { if (ButtonClick != null) ButtonClick(this, EventArgs.Empty); };
+            Controls.Add(button);
+
+            tick.Interval = 30;
+            tick.Tick += OnTick;
+        }
+
+        // Shown without taking the focus from whatever you are doing, and kept off the taskbar.
+        protected override bool ShowWithoutActivation { get { return true; } }
+        protected override CreateParams CreateParams
+        {
+            get { CreateParams cp = base.CreateParams; cp.ExStyle |= WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE; return cp; }
+        }
+        protected override void OnHandleCreated(EventArgs e) { base.OnHandleCreated(e); Native.StylePopup(Handle); }
+
+        // The spinner and the given text. Shows the window if it is not shown yet.
+        public void ShowBusy(string heading, string body)
+        {
+            mode = Mode.Busy; Heading = heading; Body = body ?? "";
+            button.Visible = false;
+            Relayout();
+            if (!Visible) Appear();
+        }
+
+        // A tick (or "!" when warning is true), the given text, and an optional green button.
+        public void ShowDone(string heading, string body, string buttonText, bool warning)
+        {
+            mode = warning ? Mode.Warning : Mode.Done; Heading = heading; Body = body ?? "";
+            doneMs = 0;
+            button.Visible = !string.IsNullOrEmpty(buttonText);
+            if (button.Visible)
+            {
+                button.Text = buttonText;
+                button.Width = Math.Max(Theme.S(92), TextRenderer.MeasureText(buttonText, button.Font).Width + Theme.S(32));
+            }
+            Relayout();
+            if (!Visible) Appear();
+        }
+
+        // Lets the window repaint the spinner while PowerShell is busy (call it often).
+        public void Pump() { Application.DoEvents(); }
+
+        // Fades out, then closes.
+        public void Dismiss() { if (Visible && fadeStep >= 0) fadeStep = -1; else if (!Visible) Close(); }
+
+        void Appear()
+        {
+            Rectangle area = Screen.PrimaryScreen.WorkingArea;
+            int gap = Theme.S(12);
+            finalTop = area.Bottom - Height - gap;
+            Location = new Point(area.Right - Width - gap, finalTop + Theme.S(14));
+            fadeStep = 1;
+            Show();
+            tick.Start();
+        }
+
+        void Relayout()
+        {
+            int W = Theme.S(340), pad = Theme.S(16), icon = Theme.S(26);
+            iconRect = new Rectangle(pad, pad + Theme.S(2), icon, icon);
+            int textX = pad + icon + Theme.S(14);
+            int textW = W - textX - pad - Theme.S(18);   // room for the close mark
+            Size head, body;
+            using (Font hf = Theme.Strong(14.5f)) head = TextRenderer.MeasureText(Heading, hf, new Size(textW, 0), TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix);
+            using (Font bf = Theme.Body(13)) body = string.IsNullOrEmpty(Body) ? Size.Empty : TextRenderer.MeasureText(Body, bf, new Size(textW, 0), TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix);
+            textRect = new Rectangle(textX, pad, textW, head.Height + (body.Height > 0 ? Theme.S(3) + body.Height : 0));
+            int bottom = Math.Max(textRect.Bottom, iconRect.Bottom);
+            if (button.Visible)
+            {
+                button.SetBounds(textX, bottom + Theme.S(12), button.Width, Theme.S(32));
+                bottom = button.Bottom;
+            }
+            closeRect = new Rectangle(W - pad - Theme.S(14), pad, Theme.S(14), Theme.S(14));
+            int H = bottom + pad;
+            if (Visible && Height != H) { finalTop += Height - H; Top += Height - H; }   // grow upwards, staying above the taskbar
+            ClientSize = new Size(W, H);
+            Invalidate();
+        }
+
+        void OnTick(object sender, EventArgs e)
+        {
+            if (fadeStep > 0)
+            {
+                fadeStep++;
+                Opacity = Math.Min(1.0, fadeStep / 7.0);
+                Top = Math.Max(finalTop, Top - Theme.S(2));
+                if (Opacity >= 1.0) { fadeStep = 0; Top = finalTop; }
+            }
+            else if (fadeStep < 0)
+            {
+                Opacity = Math.Max(0, Opacity - 0.12);
+                if (Opacity <= 0) { tick.Stop(); Close(); return; }
+            }
+
+            if (mode == Mode.Busy) { angle = (angle + 10) % 360; Invalidate(iconRect); }
+            else if (AutoCloseMs > 0 && fadeStep == 0)
+            {
+                // Waits while the mouse is over the window, so it does not vanish while you read it.
+                if (!Bounds.Contains(Cursor.Position)) doneMs += tick.Interval;
+                if (doneMs >= AutoCloseMs) fadeStep = -1;
+            }
+            bool overClose = closeRect.Contains(PointToClient(Cursor.Position));
+            if (overClose != closeHover) { closeHover = overClose; Invalidate(closeRect); }
+        }
+
+        protected override void OnMouseClick(MouseEventArgs e)
+        {
+            base.OnMouseClick(e);
+            if (closeRect.Contains(e.Location)) Dismiss();
+        }
+
+        protected override void OnFormClosed(FormClosedEventArgs e) { tick.Stop(); tick.Dispose(); base.OnFormClosed(e); }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.Clear(Theme.Surface);
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+
+            // A thin outline (Windows 11 draws its own rounded border too).
+            using (Pen p = new Pen(Theme.Border)) g.DrawRectangle(p, 0, 0, ClientSize.Width - 1, ClientSize.Height - 1);
+
+            float w = Theme.S(2.5f);
+            RectangleF ring = new RectangleF(iconRect.X + w / 2, iconRect.Y + w / 2, iconRect.Width - w, iconRect.Height - w);
+            if (mode == Mode.Busy)
+            {
+                using (Pen track = new Pen(Theme.Border, w)) g.DrawEllipse(track, ring);
+                using (Pen arc = new Pen(Theme.Accent, w))
+                {
+                    arc.StartCap = LineCap.Round; arc.EndCap = LineCap.Round;
+                    g.DrawArc(arc, ring, angle, 100);
+                }
+            }
+            else if (mode == Mode.Done)
+            {
+                using (SolidBrush b = new SolidBrush(Theme.Accent)) g.FillEllipse(b, ring);
+                Theme.DrawCheckMark(g, ring, Theme.OnAccent, Theme.S(2.5f));
+            }
+            else
+            {
+                using (Pen p = new Pen(Theme.Accent, Theme.S(2))) g.DrawEllipse(p, ring);
+                using (Font f = Theme.Heading(15))
+                    TextRenderer.DrawText(g, "!", f, iconRect, Theme.Accent, Theme.Surface,
+                        TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+            }
+
+            TextFormatFlags flags = TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding;
+            using (Font hf = Theme.Strong(14.5f))
+            using (Font bf = Theme.Body(13))
+            {
+                Size head = TextRenderer.MeasureText(Heading, hf, new Size(textRect.Width, 0), TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix);
+                TextRenderer.DrawText(g, Heading, hf, new Rectangle(textRect.X, textRect.Y, textRect.Width, head.Height), Theme.Text, Theme.Surface, flags);
+                if (!string.IsNullOrEmpty(Body))
+                    TextRenderer.DrawText(g, Body, bf, new Rectangle(textRect.X, textRect.Y + head.Height + Theme.S(3), textRect.Width, textRect.Height), Theme.TextSecondary, Theme.Surface, flags);
+            }
+
+            // The close mark: a small "x".
+            using (Pen p = new Pen(closeHover ? Theme.Text : Theme.TextMuted, Theme.S(1.5f)))
+            {
+                p.StartCap = LineCap.Round; p.EndCap = LineCap.Round;
+                float i = Theme.S(3);
+                g.DrawLine(p, closeRect.Left + i, closeRect.Top + i, closeRect.Right - i, closeRect.Bottom - i);
+                g.DrawLine(p, closeRect.Right - i, closeRect.Top + i, closeRect.Left + i, closeRect.Bottom - i);
+            }
+        }
+    }
 }
