@@ -33,7 +33,7 @@ SwitchBambu keeps a separate copy of Bambu Studio's settings for each account (w
 Your Bambu Studio folder holds your login, so you should know exactly what touches it. Here's what SwitchBambu does:
 
 - **It only renames folders on your own computer.** Switching profiles means renaming one folder out of the way and renaming another one into its place. Nothing is copied over anything, and a profile is only deleted when you choose **Delete** for it. Even then it goes to the Recycle Bin, so you can restore it.
-- **It makes no network connections at all.** There is no automatic update check, no tracking and no telemetry. (**Check for updates** only opens the SwitchBambu page in your own browser.) It never reads or sends your password or login token.
+- **It goes online only when you click Check for updates.** Then, and only then, it asks GitHub (this website) for the newest version, and downloads it if you click **Install update**. Nothing about you, your profiles or your Bambu account is sent. There is no automatic update check, no tracking and no telemetry, and it never reads or sends your password or login token. All the internet code is in one short file, [`SwitchBambu.Update.ps1`](SwitchBambu.Update.ps1).
 - **It makes a backup with every switch.** Each time you switch, it zips the profile you switched away from (settings and login) into a backup folder, right after moving it aside. It keeps the 10 newest backups for each profile.
 - **It won't touch files Bambu Studio is using.** If Bambu Studio is open, SwitchBambu asks before closing it. It closes it the normal way, so Studio can ask you to save your work. It never force-closes Studio.
 - **It recovers from interruptions.** If your PC shuts off in the middle of a switch, SwitchBambu finishes or undoes that switch the next time it starts.
@@ -53,6 +53,7 @@ Your Bambu Studio folder holds your login, so you should know exactly what touch
 
 - [`SwitchBambu.Core.ps1`](SwitchBambu.Core.ps1) does all the file work. It's about 1,000 lines, and much of that is comments and explanations. Start here.
 - [`SwitchBambu.ps1`](SwitchBambu.ps1) is the tray icon and its menu.
+- [`SwitchBambu.Update.ps1`](SwitchBambu.Update.ps1) is **Check for updates**, the only part that uses the internet, and only when you click it.
 - [`install.ps1`](install.ps1) and [`uninstall.ps1`](uninstall.ps1) are the installer and uninstaller.
 - [`SwitchBambu.UI.ps1`](SwitchBambu.UI.ps1) and [`SwitchBambu.Theme.cs`](SwitchBambu.Theme.cs) only draw the dark windows and menu. They don't touch any files. The `.cs` file is C# source code, because Windows can only draw custom buttons and menus that way. Windows' built-in compiler turns it into code in memory each time SwitchBambu starts, so no program file is shipped or downloaded. If that ever fails, SwitchBambu uses plain Windows dialogs instead and keeps working.
 
@@ -154,7 +155,7 @@ While it switches, a small window above the tray shows its progress. The switch 
 | &nbsp;&nbsp;**Open backups folder** | Shows your backup zips. |
 | &nbsp;&nbsp;**Open profiles folder** | Shows where your other profiles are kept. |
 | &nbsp;&nbsp;**View log** | Opens the list of everything SwitchBambu has done. |
-| &nbsp;&nbsp;**Check for updates...** | Shows which version you have and opens the SwitchBambu page in your browser. See [Updating](#updating). |
+| &nbsp;&nbsp;**Check for updates...** | Asks GitHub whether there's a newer SwitchBambu, and installs it if you want. See [Updating](#updating). |
 | &nbsp;&nbsp;**Start SwitchBambu with Windows** | Turns automatic start on or off. A tick means it's on. |
 | **Quit SwitchBambu** | Closes the tray icon. Bambu Studio keeps working with whichever profile is active. |
 
@@ -170,15 +171,16 @@ You can open Bambu Studio any way you like: the Start menu, a desktop shortcut, 
 
 ## Updating
 
-SwitchBambu never connects to the internet, so it can't check for updates by itself. To see whether there's a newer version, right-click the tray icon, choose **More options**, then **Check for updates...**. It shows the version you have, and **Open the SwitchBambu page** opens this page in your browser. The newest version is at the top of the [Changelog](CHANGELOG.md).
+1. Right-click the tray icon, choose **More options**, then **Check for updates...**.
+2. SwitchBambu asks GitHub for the newest version. If you already have it, it says **You have the latest version**.
+3. If there's a newer one, a window shows what's new. Click **Install update**. SwitchBambu downloads it from GitHub, checks it, and opens its installer.
+4. In the installer, click **Update**. It closes the running SwitchBambu, replaces the program files and starts the new version.
 
-To update:
-
-1. Download SwitchBambu again, the same way as the first time (the green **Code** button, then **Download ZIP**), then unblock and extract it. See [Install](#install), steps 1 to 3.
-2. Double-click **`install.cmd`**. The installer sees that SwitchBambu is already installed and shows **Update SwitchBambu**, from your version to the new one.
-3. Click **Update**. It closes the running SwitchBambu, replaces the program files and starts the new version.
+SwitchBambu never checks by itself: only when you click **Check for updates...**.
 
 Your profiles, backups, colours and default profile are kept. They're stored in `%APPDATA%\SwitchBambu`, which the installer doesn't touch. Bambu Studio's files aren't touched either.
+
+**Updating by hand** works too, for example if you use a version from before 1.2.0, which has no **Check for updates**: download SwitchBambu again the same way as the first time (see [Install](#install), steps 1 to 3), then double-click **`install.cmd`**. The installer sees that SwitchBambu is already installed and offers **Update**.
 
 ## Uninstall
 
@@ -238,11 +240,16 @@ SwitchBambu keeps one such folder per account. When you switch, it renames the a
 
 See [docs/HOW-IT-WORKS.md](docs/HOW-IT-WORKS.md) for what we checked in Bambu Studio's source code and why this switches the account.
 
-Developers can run the tests, which use a temporary folder and never touch real data:
+Developers can run the tests, which use a temporary folder, never touch real data and don't use the internet:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File tests\Core.Tests.ps1
+powershell -ExecutionPolicy Bypass -File tests\Update.Tests.ps1
 ```
+
+Add `-Online` to the second one to also ask GitHub for the newest release for real.
+
+**Publishing an update:** raise `$SbVersion` in `SwitchBambu.Core.ps1`, add a matching section to `CHANGELOG.md`, push to `main`, then publish a GitHub release tagged with the same version (for example `v1.3.0`). **Check for updates** offers the newest release, and refuses a download whose version doesn't match its tag.
 
 ## Replacing the images and icons
 

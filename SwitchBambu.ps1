@@ -18,6 +18,7 @@ param([switch]$AtSignIn)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'SwitchBambu.Core.ps1')
 . (Join-Path $PSScriptRoot 'SwitchBambu.UI.ps1')
+. (Join-Path $PSScriptRoot 'SwitchBambu.Update.ps1')   # used only by "Check for updates..."
 
 # Load the dark look before any window or tray icon exists (see SwitchBambu.UI.ps1).
 $IconsDir = Join-Path $PSScriptRoot 'assets\icons'
@@ -48,7 +49,7 @@ function Show-Error([string]$Text) {
         -Text ($Text + "`n`nDetails are in the log: right-click the tray icon, then More options, then View log.")
 }
 # Shown under the name box, so nobody wonders whether SwitchBambu wants their Bambu login.
-$NameOnlyNote = "This is only a label for SwitchBambu. You always log in inside $StudioName itself; SwitchBambu never asks for your password and never connects to the internet."
+$NameOnlyNote = "This is only a label for SwitchBambu. You always log in inside $StudioName itself; SwitchBambu never asks for your password and never sends anything about you or your accounts anywhere."
 
 $script:RenamingFrom = $null   # while renaming, the profile's own name is allowed (e.g. "work" -> "Work")
 function Test-NewProfileName([string]$Name) {
@@ -192,7 +193,8 @@ function Invoke-SaveCurrent([string]$Heading = 'Name your current profile', [str
 # profile meanwhile.
 # ---------------------------------------------------------------------------
 
-$script:Busy = $false          # $true while a switch (and its backup) is running
+$script:Busy = $false          # $true while a switch (and its backup) or an update check is running
+$script:BusyText = 'Finishing a switch, one moment...'   # what the tray menu shows meanwhile
 $script:Switching = $null      # what the progress callback needs to know
 
 function Invoke-SwitchProgressStep([string]$Stage) {
@@ -224,7 +226,7 @@ function Start-SwitchWithProgress([string]$To, [bool]$StartStudio, [string]$Done
         $progress.Pump()
     }
     $script:Switching = @{ From = $from; To = $To; Progress = $progress; StartStudio = $StartStudio; LastPump = 0 }
-    $script:Busy = $true
+    $script:Busy = $true; $script:BusyText = 'Finishing a switch, one moment...'
     try {
         [System.Windows.Forms.Cursor]::Current = [System.Windows.Forms.Cursors]::WaitCursor
         $result = Invoke-SbSwitch $Ctx $To -OnProgress ${function:Invoke-SwitchProgressStep}
@@ -390,29 +392,68 @@ function Switch-ToDefaultAtSignIn {
     Start-SwitchWithProgress $default $false "Switched to your default profile, '$default'." | Out-Null
 }
 
-# Where new versions are published. Opened in your own web browser;
-# SwitchBambu itself never connects to the internet.
-$ProjectPage = 'https://github.com/AtaiDaniel/SwitchBambu'
+# ---------------------------------------------------------------------------
+# Check for updates: the only time SwitchBambu goes online, and only when you
+# click it. The internet part is in SwitchBambu.Update.ps1.
+# ---------------------------------------------------------------------------
 
-function Show-UpdateInfo {
-    # SwitchBambu cannot look for updates itself (it has no network code), so this
-    # shows the installed version and opens the project page in your browser.
-    $changelog = Join-Path $PSScriptRoot 'CHANGELOG.md'
-    $released = ''
-    if (Test-Path -LiteralPath $changelog) {
-        $m = Select-String -LiteralPath $changelog -Pattern ("^## " + [regex]::Escape($SbVersion) + " \((\d{4}-\d{2}-\d{2})\)") | Select-Object -First 1
-        if ($m) {
-            $date = [datetime]::ParseExact($m.Matches[0].Groups[1].Value, 'yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture)
-            $released = "It was released on $($date.ToString('d MMMM yyyy', [Globalization.CultureInfo]::InvariantCulture)). "
-        }
+function Invoke-CheckForUpdates {
+    if ($script:Busy) { Show-Balloon 'SwitchBambu is busy for a moment. Try again shortly.'; return }
+    $progress = $null
+    if ($SbThemed) {
+        $progress = New-Object SwitchBambuUI.SbProgress
+        $progress.ShowBusy('Checking for updates...', 'Asking GitHub for the newest version of SwitchBambu.')
+        $progress.Pump()
     }
-    $r = Show-SbDialog -Icon info -Heading "You have SwitchBambu $SbVersion" -Primary 'Open the SwitchBambu page' -Secondary "What's new" `
-        -Text ("$($released)SwitchBambu never connects to the internet, so it can't check for updates by itself. " +
-            "The SwitchBambu page on GitHub lists the newest version at the top of its Changelog.") `
-        -Note ("To update, download it the same way as before (the green Code button, then Download ZIP), extract it and run install.cmd. " +
-            "Your profiles, backups and settings are kept.")
-    if ($r.Choice -eq 'primary') { Start-Process $ProjectPage }
-    elseif ($r.Choice -eq 'secondary' -and (Test-Path -LiteralPath $changelog)) { Start-Process notepad.exe -ArgumentList "`"$changelog`"" }
+    $pump = { if ($progress) { $progress.Pump() } else { [System.Windows.Forms.Application]::DoEvents() } }.GetNewClosure()
+
+    $script:Busy = $true; $script:BusyText = 'Checking for updates, one moment...'
+    try {
+        try { $latest = Get-SbLatestRelease -OnWait $pump }
+        catch {
+            if ($progress) { $progress.Dismiss() }
+            Show-SbMessage -Icon attention -Heading 'Could not check for updates' -Text $_.Exception.Message
+            return
+        }
+
+        if (-not $latest -or -not (Test-SbNewerVersion $SbVersion $latest.Version)) {
+            if ($progress) { $progress.ShowDone("You have the latest version", "SwitchBambu $SbVersion is up to date.", '', $false) }
+            else { Show-Info 'You have the latest version' "SwitchBambu $SbVersion is up to date." }
+            return
+        }
+        if ($progress) { $progress.Dismiss() }
+
+        $notes = Format-SbReleaseNotes $latest.Notes
+        $text = "You have $SbVersion. The update keeps your profiles, backups and settings, and SwitchBambu restarts by itself afterwards."
+        $r = Show-SbDialog -Icon info -Heading "SwitchBambu $($latest.Version) is available" -Text $text `
+            -Note $(if ($notes) { "What's new:`n$notes" } else { $null }) -Primary 'Install update' -Secondary 'Not now'
+        if ($r.Choice -ne 'primary') { return }
+
+        if ($SbThemed) {
+            $progress = New-Object SwitchBambuUI.SbProgress
+            $progress.ShowBusy("Downloading SwitchBambu $($latest.Version)...", 'From GitHub.')
+            $progress.Pump()
+        }
+        $script:BusyText = 'Downloading the update, one moment...'
+        $showBytes = {
+            param($bytes)
+            if ($progress) {
+                if ($bytes -gt 0) { $progress.ShowBusy("Downloading SwitchBambu $($latest.Version)...", ('From GitHub. {0:N1} MB so far.' -f ($bytes / 1MB))) }
+                $progress.Pump()
+            }
+            else { [System.Windows.Forms.Application]::DoEvents() }
+        }.GetNewClosure()
+        try { $folder = Save-SbUpdate $latest -OnProgress $showBytes }
+        catch {
+            if ($progress) { $progress.Dismiss() }
+            Show-Error $_.Exception.Message
+            return
+        }
+        Write-SbLog $Ctx "Downloaded SwitchBambu $($latest.Version) to $folder and started its installer."
+        if ($progress) { $progress.ShowDone("SwitchBambu $($latest.Version) is downloaded", 'Click Update in the installer window to finish.', '', $false) }
+        Start-SbUpdateInstaller $folder
+    }
+    finally { $script:Busy = $false }
 }
 
 function Set-StartWithWindows([bool]$Enabled) {
@@ -479,7 +520,7 @@ function Add-BusyNotice($Menu) {
     # While a switch is finishing, the menus show only this line, so nothing
     # else (rename, delete, restore, another switch) touches the profiles.
     $Menu.Items.Clear()
-    (Add-MenuItem $Menu.Items 'Finishing a switch, one moment...' $null '').Enabled = $false
+    (Add-MenuItem $Menu.Items $script:BusyText $null '').Enabled = $false
 }
 
 function Build-Menu($Menu) {
@@ -522,7 +563,7 @@ function Build-Menu($Menu) {
     Add-MenuItem $more.DropDownItems 'View log' {
         if (Test-Path -LiteralPath $Ctx.LogFile) { Start-Process notepad.exe -ArgumentList "`"$($Ctx.LogFile)`"" } else { Show-Info 'The log is empty so far' }
     } $Glyph.Document | Out-Null
-    Add-MenuItem $more.DropDownItems 'Check for updates...' { Show-UpdateInfo } $Glyph.Update | Out-Null
+    Add-MenuItem $more.DropDownItems 'Check for updates...' { Invoke-CheckForUpdates } $Glyph.Update | Out-Null
     [void]$more.DropDownItems.Add((New-Object System.Windows.Forms.ToolStripSeparator))
     $startup = Test-Path -LiteralPath (Get-SbStartupShortcutPath)
     Add-MenuItem $more.DropDownItems 'Start SwitchBambu with Windows' { Set-StartWithWindows (-not (Test-Path -LiteralPath (Get-SbStartupShortcutPath))) } $Glyph.Power $startup | Out-Null

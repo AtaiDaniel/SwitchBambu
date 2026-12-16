@@ -52,7 +52,7 @@
 Set-StrictMode -Version 2.0
 
 # The SwitchBambu version, shown by the installer. Keep in step with CHANGELOG.md.
-$SbVersion = '1.1.0'
+$SbVersion = '1.2.0'
 
 # The Bambu Studio version SwitchBambu was last tested with. When Studio is
 # updated, SwitchBambu says so once (see Test-SbAppUpdated).

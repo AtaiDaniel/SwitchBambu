@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.2.0 (2026-12-16)
 
 - **A progress window while switching.** A small window above the tray shows a spinner while SwitchBambu
   switches, says when it's safe to open Bambu Studio, and ends with an **Open Bambu Studio** button. The tray menu
@@ -11,8 +11,10 @@
 - If a file in the profile is briefly in use (for example by an antivirus), SwitchBambu now waits a few seconds and
   tries again. If Bambu Studio is opened during a switch, the error says so.
 - If the backup after a switch fails, the switch stays done and SwitchBambu says what went wrong.
-- **Check for updates...** under More options shows the installed version and opens the SwitchBambu page in your
-  browser. SwitchBambu itself still never connects to the internet.
+- **Check for updates...** under More options asks GitHub for the newest release and, if you click
+  **Install update**, downloads it, checks it and opens its installer. This is the only time SwitchBambu goes
+  online, and only when you click it; nothing about you or your profiles is sent. All of it is in the new
+  `SwitchBambu.Update.ps1`.
 - The installer recognises an installed copy and offers **Update** (from your version to the new one), with
   "Start with Windows" kept as it was. README has a new **Updating** section.
 

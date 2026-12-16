@@ -26,12 +26,12 @@ These matter more than any specific implementation detail.
 1. **Easy to use.** Install in a few steps. Switching accounts should be a right-click and a click. The user should always be able to tell which profile is active.
 2. **Trustworthy.** The tool handles login tokens, so users must be able to read and understand what it does before they run it.
    - Ship as a **readable script** (PowerShell is the intended choice: it ships with Windows and needs nothing installed). **No required `.exe`** and no compiled binaries in the repo.
-   - **No network access of any kind.** It only moves local folders.
+   - **No network access, except "Check for updates" when the user clicks it.** Everything else only moves local folders. The update check talks only to GitHub over HTTPS, sends nothing about the user, never runs on its own (no startup check, no timer), and lives entirely in `SwitchBambu.Update.ps1` so it is easy to audit. (Decided December 2026, so updates can be installed from the app.)
    - Keep it small, well-commented and easy to audit. No downloaded dependencies.
    - Profile data (which contains login tokens) lives in the user's AppData, **never** inside the repo folder.
 3. **Safe.** It must never lose a user's login, presets or settings.
    - Handle Bambu Studio already running: close it cleanly, and ask before closing if that could lose unsaved work.
-   - Back up before changing anything, and recover gracefully if a swap was interrupted.
+   - Back up before changing any file, and recover gracefully if a swap was interrupted. (A switch only renames folders, which changes no file; the profile switched away from is backed up right after the swap, so opening Bambu Studio can't collide with a long backup. Restoring a backup, which does replace files, backs up first.)
    - Don't overwrite an existing profile by accident.
 4. **Neat.** It should look and feel like a finished little product, not a forum snippet: the tray icon, the repo, and the README.
 
@@ -63,7 +63,7 @@ Use your judgment on the exact menu, structure, file layout, naming, and how the
 The README is a core part of the project, not an afterthought. It should be **detailed but simple**, written for a non-technical Bambu user:
 
 - What the tool does and why, in a couple of sentences, with a hero image.
-- A short **"Is this safe?"** section: what the script touches, that it makes no network calls, where profiles are stored, and how to read the script yourself.
+- A short **"Is this safe?"** section: what the script touches, that it makes no network calls except the update check you click, where profiles are stored, and how to read the script yourself.
 - **Step-by-step installation**, with nothing skipped (downloading, any PowerShell / execution-policy prompts explained in plain words, creating the shortcut or autostart).
 - **First-time setup walkthrough**: saving your current account as a profile, adding a second account, switching between them. Use screenshots at each step.
 - Everyday use.

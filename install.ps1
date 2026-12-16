@@ -34,7 +34,7 @@ Initialize-SbUi -IconsDir (Join-Path $source 'assets\icons')
 
 $installDir = Join-Path $env:LOCALAPPDATA 'Programs\SwitchBambu'
 $startMenu = Join-Path ([Environment]::GetFolderPath('Programs')) 'SwitchBambu'
-$files = @('SwitchBambu.ps1', 'SwitchBambu.Core.ps1', 'SwitchBambu.UI.ps1', 'SwitchBambu.Theme.cs',
+$files = @('SwitchBambu.ps1', 'SwitchBambu.Core.ps1', 'SwitchBambu.UI.ps1', 'SwitchBambu.Theme.cs', 'SwitchBambu.Update.ps1',
     'uninstall.ps1', 'README.md', 'LICENSE', 'CHANGELOG.md')
 $title = 'SwitchBambu Setup'
 
