@@ -60,6 +60,7 @@ namespace SwitchBambuUI
         public static void Init()
         {
             Native.MakeDpiAware();
+            Native.UseUpHiddenStart();
             using (Graphics g = Graphics.FromHwnd(IntPtr.Zero)) { Scale = g.DpiX / 96f; }
             body       = PickFont("Segoe UI Variable Text", "Segoe UI", "Inter");
             bodyStrong = PickFont("Segoe UI Variable Text Semibold", "Segoe UI Semibold", "Segoe UI", "Inter");
@@ -140,6 +141,45 @@ namespace SwitchBambuUI
         const int DWMWCP_ROUND = 2, DWMWCP_ROUNDSMALL = 3;
 
         public static void MakeDpiAware() { try { SetProcessDPIAware(); } catch { } }
+
+        // When a program is started "hidden" (as Check for updates starts the
+        // installer, so no black console window flashes up), Windows hides the
+        // first ordinary window the program shows, even a dialog that should be
+        // seen. If SwitchBambu was started that way, it first shows and hides one
+        // window that is hidden anyway, which uses that up, so every SwitchBambu
+        // window after it appears normally.
+        [StructLayout(LayoutKind.Sequential)]
+        struct STARTUPINFO
+        {
+            public int cb; public IntPtr lpReserved, lpDesktop, lpTitle;   // pointers: Windows owns that text
+            public int dwX, dwY, dwXSize, dwYSize, dwXCountChars, dwYCountChars, dwFillAttribute, dwFlags;
+            public short wShowWindow, cbReserved2; public IntPtr lpReserved2, hStdInput, hStdOutput, hStdError;
+        }
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern void GetStartupInfo(ref STARTUPINFO info);
+        const int STARTF_USESHOWWINDOW = 1, SW_HIDE = 0;
+
+        public static void UseUpHiddenStart()
+        {
+            try
+            {
+                STARTUPINFO info = new STARTUPINFO();
+                info.cb = Marshal.SizeOf(typeof(STARTUPINFO));
+                GetStartupInfo(ref info);
+                if ((info.dwFlags & STARTF_USESHOWWINDOW) == 0 || info.wShowWindow != SW_HIDE) return;
+                using (Form f = new Form())
+                {
+                    // An ordinary, unowned window with a title bar, as Windows requires.
+                    // It is shown hidden (that is the point), off screen and see-through.
+                    f.StartPosition = FormStartPosition.Manual;
+                    f.Location = new Point(-32000, -32000);
+                    f.Size = new Size(120, 40);
+                    f.Opacity = 0;
+                    f.Show();
+                    f.Hide();
+                }
+            }
+            catch { }
+        }
 
         static int Set(IntPtr h, int attribute, int value)
         {

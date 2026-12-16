@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.2.2 (2026-12-16)
+
+- Fixed: after **Install update**, the installer window could stay invisible, so the update never finished.
+  Updating from 1.2.1 with **Check for updates** works with this version.
+
 ## 1.2.1 (2026-12-16)
 
 - Fixed: the **Check for updates** window closed by itself a moment after it opened. Other SwitchBambu windows could
