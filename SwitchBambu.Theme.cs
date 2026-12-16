@@ -380,9 +380,14 @@ namespace SwitchBambuUI
         public string Run()
         {
             Build();
-            ShowDialog();
+            // Shown without an owner window. Otherwise Windows may pick another
+            // SwitchBambu window (such as the progress window above the tray) as
+            // its owner, and close this dialog when that window closes.
+            ShowDialog(new NoOwner());
             return Result;
         }
+
+        sealed class NoOwner : IWin32Window { public IntPtr Handle { get { return IntPtr.Zero; } } }
 
         protected override void OnHandleCreated(EventArgs e) { base.OnHandleCreated(e); Native.StyleWindow(Handle); }
 
@@ -965,6 +970,9 @@ namespace SwitchBambuUI
 
         // Fades out, then closes.
         public void Dismiss() { if (Visible && fadeStep >= 0) fadeStep = -1; else if (!Visible) Close(); }
+
+        // Closes at once, without fading (used before another window opens).
+        public void CloseNow() { if (IsDisposed) return; tick.Stop(); Close(); }
 
         void Appear()
         {

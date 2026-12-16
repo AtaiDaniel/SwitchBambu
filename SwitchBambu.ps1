@@ -221,7 +221,7 @@ function Start-SwitchWithProgress([string]$To, [bool]$StartStudio, [string]$Done
     $progress = $null
     if ($SbThemed) {
         $progress = New-Object SwitchBambuUI.SbProgress
-        $progress.add_ButtonClick({ param($window) $window.Dismiss(); Start-Studio })
+        $progress.add_ButtonClick({ param($window) $window.CloseNow(); Start-Studio })
         $progress.ShowBusy("Switching to '$To'...", "This takes a moment. Please wait before opening $StudioName.")
         $progress.Pump()
     }
@@ -232,7 +232,7 @@ function Start-SwitchWithProgress([string]$To, [bool]$StartStudio, [string]$Done
         $result = Invoke-SbSwitch $Ctx $To -OnProgress ${function:Invoke-SwitchProgressStep}
     }
     catch {
-        if ($progress) { $progress.Dismiss() }
+        if ($progress) { $progress.CloseNow() }
         Update-Tray
         Show-Error $_.Exception.Message
         return $false
@@ -411,7 +411,7 @@ function Invoke-CheckForUpdates {
     try {
         try { $latest = Get-SbLatestRelease -OnWait $pump }
         catch {
-            if ($progress) { $progress.Dismiss() }
+            if ($progress) { $progress.CloseNow() }
             Show-SbMessage -Icon attention -Heading 'Could not check for updates' -Text $_.Exception.Message
             return
         }
@@ -421,7 +421,7 @@ function Invoke-CheckForUpdates {
             else { Show-Info 'You have the latest version' "SwitchBambu $SbVersion is up to date." }
             return
         }
-        if ($progress) { $progress.Dismiss() }
+        if ($progress) { $progress.CloseNow() }
 
         $notes = Format-SbReleaseNotes $latest.Notes
         $text = "You have $SbVersion. The update keeps your profiles, backups and settings, and SwitchBambu restarts by itself afterwards."
@@ -445,7 +445,7 @@ function Invoke-CheckForUpdates {
         }.GetNewClosure()
         try { $folder = Save-SbUpdate $latest -OnProgress $showBytes }
         catch {
-            if ($progress) { $progress.Dismiss() }
+            if ($progress) { $progress.CloseNow() }
             Show-Error $_.Exception.Message
             return
         }

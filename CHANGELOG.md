@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.2.1 (2026-12-16)
+
+- Fixed: the **Check for updates** window closed by itself a moment after it opened. Other SwitchBambu windows could
+  also close if opened while a "Switched" notice was still fading. If you have 1.2.0, update by hand once (download
+  the zip and run `install.cmd`); from 1.2.1 on, **Check for updates** works.
+
 ## 1.2.0 (2026-12-16)
 
 - **A progress window while switching.** A small window above the tray shows a spinner while SwitchBambu
